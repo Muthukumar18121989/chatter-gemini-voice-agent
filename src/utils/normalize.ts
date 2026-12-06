@@ -54,6 +54,37 @@ function collectMatches(text: string, regex: RegExp, hub: Warehouse, out: HubMat
   }
 }
 
+// Match exact requested raw hub tokens deterministically (avoiding false "deli" match in "delivery")
+const RAW_HUB_MATCH_RE =
+  /chennai|chenai|madras|delhi|dilli|deli(?!ver|cat|cio|ght|mit|ne|st|qu|ber)|pune|poona|சென்னை|चेन्नई|டெல்லி|दिल्ली|புனே|पुणे/gi;
+
+export function detectRawTranscriptHubs(rawTranscript: string): Warehouse[] {
+  const matches: Warehouse[] = [];
+  RAW_HUB_MATCH_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = RAW_HUB_MATCH_RE.exec(rawTranscript || '')) !== null) {
+    const token = m[0].toLowerCase();
+    const hub: Warehouse =
+      token === 'chennai' ||
+      token === 'chenai' ||
+      token === 'madras' ||
+      token === 'சென்னை' ||
+      token === 'चेन्नई'
+        ? 'Chennai'
+        : token === 'delhi' ||
+            token === 'dilli' ||
+            token === 'deli' ||
+            token === 'டெல்லி' ||
+            token === 'दिल्ली'
+          ? 'Delhi'
+          : 'Pune';
+    if (!matches.includes(hub)) {
+      matches.push(hub);
+    }
+  }
+  return matches;
+}
+
 export function formatNormalizedLabel(hubs: Warehouse[], skus: string[]): string | undefined {
   const uniqueHubs = Array.from(new Set(hubs));
   const uniqueSkus = Array.from(new Set(skus));

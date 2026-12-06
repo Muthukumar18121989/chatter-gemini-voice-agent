@@ -19,6 +19,7 @@ import type {
   Warehouse,
 } from '../src/types.ts';
 import {
+  detectRawTranscriptHubs,
   formatNormalizedLabel,
   LIVE_SPEECH_CONTEXT_HINTS,
   normalizeTranscript,
@@ -41,6 +42,34 @@ export function getAiClient() {
   });
 }
 
+export function getOutputSpeechLanguageCode(
+  replyLanguage: ReplyLanguage,
+  fallbackSpeechLanguageCode: SpeechLanguageCode = 'en-IN'
+): SpeechLanguageCode {
+  switch (replyLanguage) {
+    case 'Tamil':
+      return 'ta-IN';
+    case 'Hindi':
+      return 'hi-IN';
+    case 'Tanglish':
+    case 'Hinglish':
+    case 'English':
+      return 'en-IN';
+    case 'Auto':
+    default:
+      return fallbackSpeechLanguageCode || 'en-IN';
+  }
+}
+
+export function buildPerTurnClientPrefix(
+  replyLanguage: ReplyLanguage,
+  activeHub: Warehouse | null
+): string {
+  const effectiveLang = replyLanguage === 'Auto' ? 'the user language' : replyLanguage;
+  const hubText = activeHub ?? 'NONE';
+  return `Reply ONLY in ${effectiveLang}. Tanglish = Tamil in Roman letters + English. No Hindi words. Hub = ${hubText}.`;
+}
+
 export function buildReplyLanguageLock(replyLanguage: ReplyLanguage): string {
   if (!replyLanguage || replyLanguage === 'Auto') return '';
   return `REPLY LANGUAGE IS LOCKED TO ${replyLanguage}. Always reply in ${replyLanguage}, no matter what language the transcript appears to be in. The speech-to-text often mishears Tamil as Hindi or other languages — ignore that and still reply in ${replyLanguage}.
@@ -57,12 +86,12 @@ LANGUAGE & SCRIPT (CRITICAL):
 
 HUBS & EXPLICIT WAREHOUSE RULE (CRITICAL):
 - Hubs: only Chennai, Delhi, Pune exist.
-- If ACTIVE HUB is set above (e.g. ACTIVE HUB = Delhi), use that hub for stock/forecast/ticket/action lookups unless the user clearly names a different hub (Chennai, Delhi, or Pune) in their words.
-- If ACTIVE HUB = NONE and the user did not clearly name Chennai, Delhi, or Pune:
+- If ACTIVE HUB is set above (e.g. ACTIVE HUB = Delhi), ALWAYS call the tool immediately using ACTIVE HUB without refusing or asking which hub to check.
+- If ACTIVE HUB = NONE and the user did not clearly name a single hub (Chennai, Delhi, or Pune):
   - If a SKU is mentioned (e.g. SKU-104), ask: "SKU-104 ku entha hub? Chennai, Delhi, illa Pune?".
   - Otherwise ask: "Entha hub? Chennai, Delhi, illa Pune?" in the user's language.
 - If the manager's next reply names any hub (Chennai, Delhi, or Pune), keep the SKU or question from the previous turn and answer straight away without asking again.
-- NEVER default to Chennai or any other hub when ACTIVE HUB = NONE and no hub was spoken.
+- NEVER default to Chennai or any other hub and NEVER remember a hub from earlier turns when ACTIVE HUB = NONE.
 
 GROUNDING & ANSWER FORMAT:
 - Always call get_forecast, search_sop, or get_tickets before stating any stock, forecast, SOP rule, or ticket status. Never invent numbers or IDs.
@@ -88,11 +117,11 @@ export function buildSystemInstruction(
   if (lock) parts.push(lock);
   if (activeHub) {
     parts.push(
-      `ACTIVE HUB = ${activeHub}. Use this hub unless the user clearly says a different hub name.`
+      `ACTIVE HUB = ${activeHub}. ALWAYS call tools immediately using ${activeHub} and answer straight away for ${activeHub}. Never refuse or ask the user to choose between hubs.`
     );
   } else {
     parts.push(
-      `ACTIVE HUB = NONE. No hub pill is selected. Never default to Chennai, Delhi, or Pune. If the user does not clearly name Chennai, Delhi, or Pune, ask which hub.`
+      `ACTIVE HUB = NONE. No hub pill is selected. Never remember or default to Chennai, Delhi, or Pune. If the user does not clearly name a single hub, ask which hub.`
     );
   }
   parts.push(CHATTER_SYSTEM_INSTRUCTION);
@@ -246,8 +275,6 @@ export interface ToolExecutionContext {
   onActionResolved?: (action: PendingAction) => void;
   allowActions: boolean;
   activeHub?: Warehouse | null;
-  lastExplicitHub?: HubName;
-  onExplicitHubUsed?: (hub: HubName) => void;
   onHubDetected?: (hub: Warehouse) => void;
   onHubUsed?: (hub: Warehouse) => void;
   pendingClarificationSku?: string;
@@ -456,7 +483,9 @@ export async function executeToolCall(
 
     if (name === 'get_forecast') {
       const scope = extractHubScope(utteranceNorm.normalizedText);
+      const rawMatches = detectRawTranscriptHubs(ctx.userUtterance);
       const requestedWh = typeof safeArgs.warehouse === 'string' ? safeArgs.warehouse.trim() : '';
+      const modelHubLabel = requestedWh || 'none';
       let resolvedWh: string | undefined;
 
       const langSuffix =
@@ -469,66 +498,53 @@ export async function executeToolCall(
         utteranceNorm.skus[0] ||
         ctx.pendingClarificationSku;
 
-      if (scope.explicitHubs.length === 1) {
-        resolvedWh = scope.explicitHubs[0];
-        ctx.onHubDetected?.(scope.explicitHubs[0]);
-        ctx.onExplicitHubUsed?.(scope.explicitHubs[0]);
-      } else if (scope.explicitHubs.length > 1) {
-        const parsedReqWh = store.parseValidWarehouse(requestedWh);
-        const matched =
-          parsedReqWh && scope.explicitHubs.includes(parsedReqWh) ? parsedReqWh : undefined;
-        if (matched) {
-          resolvedWh = matched;
-          ctx.onExplicitHubUsed?.(matched);
-        } else if (requestedWh.toLowerCase() === 'all') {
-          resolvedWh = 'All';
-        } else {
-          ctx.onHubClarificationNeeded?.(knownSku || undefined);
-          return {
-            found: false,
-            needsHub: true,
-            pendingSku: knownSku || undefined,
-            message: knownSku
-              ? `Multiple hubs were mentioned. Ask exactly: "${knownSku} ku entha hub? Chennai, Delhi, illa Pune?" and wait.`
-              : `Multiple hubs were mentioned. Ask "Entha hub? Chennai, Delhi, illa Pune?" and wait.${langSuffix}`,
-          };
-        }
-      } else if (scope.unsupportedCity) {
-        resolvedWh = scope.unsupportedCity;
-      } else if (scope.wantsAll) {
-        resolvedWh = 'All';
-      } else if (scope.wantsSame) {
-        const sameHub = ctx.activeHub || ctx.lastExplicitHub;
-        if (sameHub) {
-          resolvedWh = sameHub;
-        } else {
-          ctx.onHubClarificationNeeded?.(knownSku || undefined);
-          return {
-            found: false,
-            needsHub: true,
-            pendingSku: knownSku || undefined,
-            message: knownSku
-              ? `No prior hub or active hub is set. Ask exactly: "${knownSku} ku entha hub? Chennai, Delhi, illa Pune?" and wait.`
-              : `No prior hub or active hub is set. Ask "Entha hub? Chennai, Delhi, illa Pune?" and wait.${langSuffix}`,
-          };
-        }
-      } else if (ctx.activeHub) {
+      if (ctx.activeHub) {
+        // Hard override: selected hub pill ALWAYS replaces whatever hub the model sent
+        console.log(`model hub ${modelHubLabel} → enforced ${ctx.activeHub}`);
         resolvedWh = ctx.activeHub;
-        ctx.onExplicitHubUsed?.(ctx.activeHub);
+      } else if (rawMatches.length === 1) {
+        // No pill selected: exact single raw regex match -> use it & auto-select pill
+        const matched = rawMatches[0];
+        console.log(`model hub ${modelHubLabel} → enforced ${matched}`);
+        resolvedWh = matched;
+        ctx.onHubDetected?.(matched);
+      } else if (!ctx.allowActions) {
+        // Read-only benchmark evaluation path (supports multi-hub & out-of-scope city checks)
+        if (scope.explicitHubs.length === 1) {
+          resolvedWh = scope.explicitHubs[0];
+        } else if (scope.explicitHubs.length > 1) {
+          const parsedReqWh = store.parseValidWarehouse(requestedWh);
+          resolvedWh =
+            parsedReqWh && scope.explicitHubs.includes(parsedReqWh)
+              ? parsedReqWh
+              : requestedWh.toLowerCase() === 'all'
+                ? 'All'
+                : scope.explicitHubs[0];
+        } else if (scope.unsupportedCity) {
+          resolvedWh = scope.unsupportedCity;
+        } else if (scope.wantsAll) {
+          resolvedWh = 'All';
+        }
+      } else if (rawMatches.length === 0 && scope.unsupportedCity) {
+        resolvedWh = scope.unsupportedCity;
       } else {
+        // None or multiple hubs matched when no pill is selected -> never let the model choose
         ctx.onHubClarificationNeeded?.(knownSku || undefined);
         if (knownSku) {
           return {
             found: false,
             needsHub: true,
             pendingSku: knownSku,
-            message: `SKU ${knownSku} was understood, with no ACTIVE HUB and no hub spoken. Ask exactly: "${knownSku} ku entha hub? Chennai, Delhi, illa Pune?" and wait.`,
+            message:
+              rawMatches.length > 1
+                ? `Multiple hubs mentioned with no pill selected. Ask exactly: "${knownSku} ku entha hub? Chennai, Delhi, illa Pune?" and wait.`
+                : `No hub selected and no hub spoken. Ask exactly: "${knownSku} ku entha hub? Chennai, Delhi, illa Pune?" and wait.`,
           };
         }
         return {
           found: false,
           needsHub: true,
-          message: `No ACTIVE HUB is selected and no hub was clearly named. Never default or guess. Ask "Entha hub? Chennai, Delhi, illa Pune?" and wait.${langSuffix}`,
+          message: `No hub selected or single hub matched. Never default or guess. Ask "Entha hub? Chennai, Delhi, illa Pune?" and wait.${langSuffix}`,
         };
       }
 
@@ -574,6 +590,9 @@ export async function executeToolCall(
       const normQuery = normalizeTranscript(rawQuery).normalizedText || rawQuery;
       const res = store.searchSop(normQuery);
       mergeSources(ctx.collectedSources, res.sources);
+      if (ctx.activeHub) {
+        ctx.onHubUsed?.(ctx.activeHub);
+      }
       return res.records.length > 0
         ? { found: true, count: res.records.length, sops: res.records }
         : { found: false, message: res.note || 'No matching SOP found.' };
@@ -581,47 +600,46 @@ export async function executeToolCall(
 
     if (name === 'get_tickets') {
       const scope = extractHubScope(utteranceNorm.normalizedText);
+      const rawMatches = detectRawTranscriptHubs(ctx.userUtterance);
       const rawWh = typeof safeArgs.warehouse === 'string' ? safeArgs.warehouse.trim() : '';
+      const modelHubLabel = rawWh || 'none';
       const statusArg = typeof safeArgs.status === 'string' ? safeArgs.status : undefined;
       const ticketIdArg = typeof safeArgs.ticket_id === 'string' ? safeArgs.ticket_id : undefined;
 
       let resolvedWh: string | undefined;
-      if (ticketIdArg) {
-        resolvedWh = undefined;
-      } else if (scope.explicitHubs.length === 1) {
-        resolvedWh = scope.explicitHubs[0];
-        ctx.onHubDetected?.(scope.explicitHubs[0]);
-        ctx.onExplicitHubUsed?.(scope.explicitHubs[0]);
-      } else if (scope.explicitHubs.length > 1) {
-        const parsedReqWh = store.parseValidWarehouse(rawWh);
-        const matched =
-          parsedReqWh && scope.explicitHubs.includes(parsedReqWh) ? parsedReqWh : undefined;
-        if (matched) {
-          resolvedWh = matched;
-        } else if (rawWh.toLowerCase() === 'all') {
-          resolvedWh = 'All';
-        } else {
-          ctx.onHubClarificationNeeded?.(undefined);
-          return {
-            found: false,
-            needsHub: true,
-            message: 'Ask "Entha hub? Chennai, Delhi, illa Pune?" and wait.',
-          };
-        }
-      } else if (scope.unsupportedCity) {
-        resolvedWh = scope.unsupportedCity;
-      } else if (scope.wantsAll || rawWh.toLowerCase() === 'all' && scope.wantsAll) {
-        resolvedWh = 'All';
-      } else if (ctx.activeHub) {
+      if (ctx.activeHub) {
+        // Hard override: selected hub pill replaces warehouse argument
+        console.log(`model hub ${modelHubLabel} → enforced ${ctx.activeHub}`);
         resolvedWh = ctx.activeHub;
-        ctx.onExplicitHubUsed?.(ctx.activeHub);
+      } else if (rawMatches.length === 1) {
+        const matched = rawMatches[0];
+        console.log(`model hub ${modelHubLabel} → enforced ${matched}`);
+        resolvedWh = matched;
+        ctx.onHubDetected?.(matched);
+      } else if (!ctx.allowActions) {
+        if (ticketIdArg) {
+          resolvedWh = undefined;
+        } else if (scope.explicitHubs.length === 1) {
+          resolvedWh = scope.explicitHubs[0];
+        } else if (scope.explicitHubs.length > 1) {
+          const parsedReqWh = store.parseValidWarehouse(rawWh);
+          resolvedWh = parsedReqWh && scope.explicitHubs.includes(parsedReqWh) ? parsedReqWh : 'All';
+        } else if (scope.unsupportedCity) {
+          resolvedWh = scope.unsupportedCity;
+        } else if (scope.wantsAll) {
+          resolvedWh = 'All';
+        }
+      } else if (ticketIdArg && rawMatches.length === 0) {
+        resolvedWh = undefined;
+      } else if (rawMatches.length === 0 && scope.unsupportedCity) {
+        resolvedWh = scope.unsupportedCity;
       } else {
         ctx.onHubClarificationNeeded?.(undefined);
         return {
           found: false,
           needsHub: true,
           message:
-            'No ACTIVE HUB is selected and no hub was clearly named. Never default to any hub. Ask "Entha hub? Chennai, Delhi, illa Pune?" and wait.',
+            'No hub selected or single hub matched. Never default to any hub. Ask "Entha hub? Chennai, Delhi, illa Pune?" and wait.',
         };
       }
 
@@ -665,26 +683,60 @@ export async function executeToolCall(
 
     if (actionNames.includes(name as ActionType)) {
       const effectiveArgs: Record<string, unknown> = { ...safeArgs };
+      const rawMatches = detectRawTranscriptHubs(ctx.userUtterance);
 
       if (name === 'raise_purchase_order' || name === 'create_ticket') {
-        if (utteranceNorm.hubs.length === 1) {
-          effectiveArgs.warehouse = utteranceNorm.hubs[0];
-          ctx.onHubDetected?.(utteranceNorm.hubs[0]);
-        } else if (utteranceNorm.hubs.length === 0) {
-          if (ctx.activeHub) {
-            effectiveArgs.warehouse = ctx.activeHub;
+        const modelHub =
+          typeof safeArgs.warehouse === 'string' && safeArgs.warehouse.trim()
+            ? safeArgs.warehouse.trim()
+            : 'none';
+        if (ctx.activeHub) {
+          console.log(`model hub ${modelHub} → enforced ${ctx.activeHub}`);
+          effectiveArgs.warehouse = ctx.activeHub;
+        } else if (rawMatches.length === 1) {
+          console.log(`model hub ${modelHub} → enforced ${rawMatches[0]}`);
+          effectiveArgs.warehouse = rawMatches[0];
+          ctx.onHubDetected?.(rawMatches[0]);
+        } else {
+          ctx.onHubClarificationNeeded?.(utteranceNorm.skus[0]);
+          return {
+            status: 'NEEDS_HUB',
+            needsHub: true,
+            message:
+              'No hub selected or single hub matched. Ask "Entha hub? Chennai, Delhi, illa Pune?" and wait.',
+          };
+        }
+      } else if (name === 'create_stock_transfer') {
+        const modelTo =
+          typeof safeArgs.to === 'string' && safeArgs.to.trim() ? safeArgs.to.trim() : 'none';
+        const modelFrom =
+          typeof safeArgs.from === 'string' && safeArgs.from.trim() ? safeArgs.from.trim() : 'none';
+        const parsedFrom = store.parseValidWarehouse(effectiveArgs.from);
+        const parsedTo = store.parseValidWarehouse(effectiveArgs.to);
+
+        if (ctx.activeHub) {
+          if (parsedFrom === ctx.activeHub && parsedTo && parsedTo !== ctx.activeHub) {
+            console.log(`model hub ${modelFrom} → enforced ${ctx.activeHub}`);
           } else {
+            console.log(`model hub ${modelTo} → enforced ${ctx.activeHub}`);
+            effectiveArgs.to = ctx.activeHub;
+          }
+        } else if (rawMatches.length === 1) {
+          ctx.onHubDetected?.(rawMatches[0]);
+          if (!parsedFrom && !parsedTo) {
             ctx.onHubClarificationNeeded?.(utteranceNorm.skus[0]);
             return {
               status: 'NEEDS_HUB',
               needsHub: true,
               message:
-                'No ACTIVE HUB is selected and no hub was clearly named. Ask "Entha hub? Chennai, Delhi, illa Pune?" and wait.',
+                'Both source and destination hubs are needed for a transfer. Ask "Entha hub? Chennai, Delhi, illa Pune?" and wait.',
             };
           }
-        }
-      } else if (name === 'create_stock_transfer') {
-        if (utteranceNorm.hubs.length === 0 && !ctx.activeHub) {
+          if (parsedFrom !== rawMatches[0] && parsedTo !== rawMatches[0]) {
+            console.log(`model hub ${modelTo} → enforced ${rawMatches[0]}`);
+            effectiveArgs.to = rawMatches[0];
+          }
+        } else if (rawMatches.length === 0) {
           ctx.onHubClarificationNeeded?.(utteranceNorm.skus[0]);
           return {
             status: 'NEEDS_HUB',
@@ -692,14 +744,6 @@ export async function executeToolCall(
             message:
               'No ACTIVE HUB or transfer hubs were named. Ask "Entha hub? Chennai, Delhi, illa Pune?" and wait.',
           };
-        }
-        if (utteranceNorm.hubs.length === 1) {
-          ctx.onHubDetected?.(utteranceNorm.hubs[0]);
-          if (ctx.activeHub && ctx.activeHub !== utteranceNorm.hubs[0]) {
-            if (!store.parseValidWarehouse(effectiveArgs.to)) {
-              effectiveArgs.to = ctx.activeHub;
-            }
-          }
         }
       }
 
@@ -812,7 +856,6 @@ export async function createLiveSession(
   let currentTurnSources: SourceReference[] = [];
   let awaitingToolResponse = false;
   let activeHub: Warehouse | null = initialActiveHub ?? null;
-  let lastExplicitHub: HubName | undefined;
   let pendingClarificationSku: string | undefined;
   let pendingClarificationQuery: string | undefined;
   let emittedHubClarificationThisTurn = false;
@@ -823,6 +866,31 @@ export async function createLiveSession(
   let currentReplyLanguage: ReplyLanguage = replyLanguage || 'Tanglish';
   let closed = false;
 
+  // Deterministic turn-state, prefix injection, and short-context management
+  let turnPrefixSentThisTurn = false;
+  let turnsSinceConnect = 0;
+  let actionCompletedThisTurn = false;
+  let recentTurns: Array<{ user: string; assistant: string; lang: ReplyLanguage }> = [];
+  let recyclePromise: Promise<void> | null = null;
+  let recycleEpoch = 0;
+  let pendingAudioQueue: string[] = [];
+  let pendingAudioEnd = false;
+  const suppressedCloseSessions = new WeakSet<object>();
+
+  const sendTurnPrefix = (liveSess: Awaited<ReturnType<typeof ai.live.connect>> | null) => {
+    if (!liveSess || closed) return;
+    try {
+      const prefix = buildPerTurnClientPrefix(currentReplyLanguage, activeHub);
+      liveSess.sendClientContent({
+        turns: [{ role: 'user', parts: [{ text: prefix }] }],
+        turnComplete: false,
+      });
+      turnPrefixSentThisTurn = true;
+    } catch {
+      // Ignore if closing
+    }
+  };
+
   const pushSystemInstructionUpdate = (
     liveSess: Awaited<ReturnType<typeof ai.live.connect>> | null
   ) => {
@@ -832,11 +900,9 @@ export async function createLiveSession(
       liveSess.sendContextUpdate({ systemInstruction: nextInstruction });
     } catch {
       try {
-        const hubNotice = activeHub
-          ? `ACTIVE HUB = ${activeHub}. Use this hub unless the user clearly says a different hub name.`
-          : `ACTIVE HUB = NONE. Never default to Chennai, Delhi, or Pune.`;
+        const prefix = buildPerTurnClientPrefix(currentReplyLanguage, activeHub);
         liveSess.sendClientContent({
-          turns: [{ role: 'user', parts: [{ text: hubNotice }] }],
+          turns: [{ role: 'user', parts: [{ text: prefix }] }],
           turnComplete: false,
         });
       } catch {
@@ -848,6 +914,7 @@ export async function createLiveSession(
   const connectWithConfig = async (useCustomVocab: boolean) => {
     let setupDone = false;
     let fallbackTriggered = false;
+    const outputLangCode = getOutputSpeechLanguageCode(currentReplyLanguage, speechLanguageCode);
 
     return await new Promise<Awaited<ReturnType<typeof ai.live.connect>>>(async (resolve, reject) => {
       let resolvedSession: Awaited<ReturnType<typeof ai.live.connect>> | null = null;
@@ -864,7 +931,7 @@ export async function createLiveSession(
           config: {
             responseModalities: [Modality.AUDIO],
             speechConfig: {
-              languageCode: speechLanguageCode || 'en-IN',
+              languageCode: outputLangCode,
               voiceConfig: {
                 prebuiltVoiceConfig: { voiceName: voiceName || 'Zephyr' },
               },
@@ -887,6 +954,7 @@ export async function createLiveSession(
                 if (resolvedSession) resolve(resolvedSession);
               }
               if (fallbackTriggered) return;
+              if (resolvedSession && suppressedCloseSessions.has(resolvedSession)) return;
 
               try {
                 const content = message.serverContent;
@@ -895,10 +963,12 @@ export async function createLiveSession(
                   const chunk = content.inputTranscription.text;
                   currentTurnUtterance = `${currentTurnUtterance}${chunk}`;
                   const norm = normalizeTranscript(currentTurnUtterance);
-                  const detectedHub = norm.hubs.length === 1 ? norm.hubs[0] : undefined;
+                  const rawHubs = detectRawTranscriptHubs(currentTurnUtterance);
+                  const detectedHub = rawHubs.length === 1 ? rawHubs[0] : undefined;
                   if (detectedHub) {
                     turnHubDetected = detectedHub;
-                    if (activeHub !== detectedHub) {
+                    // Only auto-select the pill when NO pill is currently selected
+                    if (!activeHub) {
                       activeHub = detectedHub;
                       handlers.onHubDetected(detectedHub);
                       pushSystemInstructionUpdate(s);
@@ -907,10 +977,13 @@ export async function createLiveSession(
                   const effectiveSkus =
                     norm.skus.length > 0
                       ? norm.skus
-                      : pendingClarificationSku && norm.hubs.length > 0
+                      : pendingClarificationSku && rawHubs.length > 0
                         ? [pendingClarificationSku]
                         : [];
-                  const normalizedLabel = formatNormalizedLabel(norm.hubs, effectiveSkus);
+                  const normalizedLabel = formatNormalizedLabel(
+                    rawHubs.length > 0 ? rawHubs : norm.hubs,
+                    effectiveSkus
+                  );
 
                   if (
                     currentReplyLanguage === 'Auto' &&
@@ -918,7 +991,11 @@ export async function createLiveSession(
                   ) {
                     rejectedLanguageThisTurn = true;
                   }
-                  handlers.onInputTranscript(chunk, normalizedLabel, detectedHub);
+                  handlers.onInputTranscript(
+                    chunk,
+                    normalizedLabel,
+                    !activeHub || activeHub === detectedHub ? detectedHub : undefined
+                  );
                 }
 
                 if (content?.outputTranscription?.text) {
@@ -983,14 +1060,10 @@ export async function createLiveSession(
                       allowActions: true,
                       replyLanguage: currentReplyLanguage,
                       activeHub,
-                      lastExplicitHub,
                       pendingClarificationSku,
-                      onExplicitHubUsed: (hub) => {
-                        lastExplicitHub = hub;
-                      },
                       onHubDetected: (hub) => {
                         turnHubDetected = hub;
-                        if (activeHub !== hub) {
+                        if (!activeHub) {
                           activeHub = hub;
                           handlers.onHubDetected(hub);
                         }
@@ -1014,8 +1087,17 @@ export async function createLiveSession(
                         emittedClarifySkuThisTurn = undefined;
                       },
                       onPendingAction: handlers.onPendingAction,
-                      onActionResolved: handlers.onActionResolved,
+                      onActionResolved: (act) => {
+                        actionCompletedThisTurn = true;
+                        handlers.onActionResolved(act);
+                      },
                     });
+                    if (
+                      callName === 'confirm_pending_action' &&
+                      (result.status === 'EXECUTED' || result.status === 'CANCELLED')
+                    ) {
+                      actionCompletedThisTurn = true;
+                    }
                     functionResponses.push({
                       id: call.id,
                       name: call.name,
@@ -1028,17 +1110,22 @@ export async function createLiveSession(
 
                 if (content?.turnComplete && !awaitingToolResponse) {
                   const turnNorm = normalizeTranscript(currentTurnUtterance);
+                  const rawHubs = detectRawTranscriptHubs(currentTurnUtterance);
                   const turnScope = extractHubScope(turnNorm.normalizedText);
                   const asksHubInText = /\b(entha hub|kaunsa hub|which hub)\b/i.test(
                     currentTurnOutputText
                   );
+                  const isConfirmTurn =
+                    isExplicitConfirmOrCancel(currentTurnUtterance, 'confirm') ||
+                    isExplicitConfirmOrCancel(currentTurnUtterance, 'cancel');
                   const missingHubQuery =
                     !activeHub &&
-                    turnScope.explicitHubs.length === 0 &&
-                    !turnScope.wantsAll &&
+                    rawHubs.length !== 1 &&
                     !turnScope.unsupportedCity &&
+                    !isConfirmTurn &&
                     !/\b(sop|tkt-\d+)\b/i.test(turnNorm.normalizedText) &&
-                    (turnNorm.skus.length > 0 || asksHubInText);
+                    !isLowConfidenceInput(currentTurnUtterance) &&
+                    (turnNorm.skus.length > 0 || asksHubInText || rawHubs.length > 1);
 
                   const looksLikeClarify = emittedHubClarificationThisTurn || missingHubQuery;
 
@@ -1076,6 +1163,23 @@ export async function createLiveSession(
                     })
                   );
 
+                  if (currentTurnUtterance.trim() || currentTurnOutputText.trim()) {
+                    recentTurns.push({
+                      user: currentTurnUtterance.trim() || '(voice turn)',
+                      assistant: currentTurnOutputText.trim() || '(reply)',
+                      lang: currentReplyLanguage,
+                    });
+                    if (recentTurns.length > 2) {
+                      recentTurns = recentTurns.slice(-2);
+                    }
+                  }
+                  turnsSinceConnect += 1;
+
+                  const shouldRecycle = actionCompletedThisTurn || turnsSinceConnect >= 2;
+                  const keepSameLangHistory = !actionCompletedThisTurn;
+
+                  actionCompletedThisTurn = false;
+                  turnPrefixSentThisTurn = false;
                   emittedHubClarificationThisTurn = false;
                   emittedClarifySkuThisTurn = undefined;
                   turnHubDetected = null;
@@ -1085,12 +1189,17 @@ export async function createLiveSession(
                   currentTurnOutputText = '';
                   currentTurnUtterance = '';
                   handlers.onTurnComplete();
+
+                  if (shouldRecycle && !closed) {
+                    void recycleSession(keepSameLangHistory);
+                  }
                 }
               } catch (err) {
                 handlers.onError(err instanceof Error ? err.message : 'Live message processing error');
               }
             },
             onerror: (err: unknown) => {
+              if (resolvedSession && suppressedCloseSessions.has(resolvedSession)) return;
               if (!setupDone && useCustomVocab && !closed) {
                 fallbackTriggered = true;
                 clearTimeout(settleTimeout);
@@ -1106,6 +1215,7 @@ export async function createLiveSession(
               handlers.onError(msg);
             },
             onclose: () => {
+              if (resolvedSession && suppressedCloseSessions.has(resolvedSession)) return;
               if (!setupDone && useCustomVocab && !closed) {
                 fallbackTriggered = true;
                 clearTimeout(settleTimeout);
@@ -1131,21 +1241,138 @@ export async function createLiveSession(
     });
   };
 
-  let session: Awaited<ReturnType<typeof ai.live.connect>>;
-  try {
-    session = await connectWithConfig(true);
-  } catch (err) {
-    if (err instanceof Error && err.message === 'RETRY_WITHOUT_CUSTOM_VOCAB') {
-      session = await connectWithConfig(false);
-    } else {
+  const connectWithFallback = async () => {
+    try {
+      return await connectWithConfig(true);
+    } catch (err) {
+      if (err instanceof Error && err.message === 'RETRY_WITHOUT_CUSTOM_VOCAB') {
+        return await connectWithConfig(false);
+      }
       throw err;
     }
-  }
+  };
+
+  let session = await connectWithFallback();
+
+  const recycleSession = (keepSameLangTurns: boolean): Promise<void> => {
+    if (closed) return Promise.resolve();
+    const epoch = ++recycleEpoch;
+
+    if (!keepSameLangTurns) {
+      recentTurns = [];
+    } else {
+      recentTurns = recentTurns
+        .filter((t) => t.lang === currentReplyLanguage)
+        .slice(-2);
+    }
+
+    const oldSess = session;
+    if (oldSess) {
+      suppressedCloseSessions.add(oldSess);
+      try {
+        oldSess.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+
+    const run = async () => {
+      if (closed || epoch !== recycleEpoch) return;
+      try {
+        const fresh = await connectWithFallback();
+        if (closed || epoch !== recycleEpoch) {
+          suppressedCloseSessions.add(fresh);
+          try {
+            fresh.close();
+          } catch {
+            // Ignore
+          }
+          return;
+        }
+        session = fresh;
+        turnsSinceConnect = 0;
+        turnPrefixSentThisTurn = false;
+
+        // Re-seed at most the last 2 matching-language turns (no earlier Hindi drift)
+        if (recentTurns.length > 0) {
+          const contextTurns: Content[] = recentTurns.flatMap((t) => [
+            { role: 'user', parts: [{ text: t.user }] },
+            { role: 'model', parts: [{ text: t.assistant }] },
+          ]);
+          fresh.sendClientContent({ turns: contextTurns, turnComplete: false });
+        }
+
+        const pendingAction = store.getLatestPendingAction();
+        if (pendingAction) {
+          fresh.sendClientContent({
+            turns: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: `Pending action awaiting explicit confirmation: ${pendingAction.readback}. Wait for yes/confirm or cancel.`,
+                  },
+                ],
+              },
+            ],
+            turnComplete: false,
+          });
+        }
+
+        if (pendingAudioQueue.length > 0) {
+          sendTurnPrefix(fresh);
+          const queued = pendingAudioQueue.splice(0, pendingAudioQueue.length);
+          for (const chunk of queued) {
+            fresh.sendRealtimeInput({
+              audio: { data: chunk, mimeType: 'audio/pcm;rate=16000' },
+            });
+          }
+          if (pendingAudioEnd) {
+            pendingAudioEnd = false;
+            fresh.sendRealtimeInput({ audioStreamEnd: true });
+          }
+        }
+      } catch (err) {
+        if (!closed && epoch === recycleEpoch) {
+          handlers.onError(
+            err instanceof Error ? err.message : 'Failed to refresh Gemini Live context'
+          );
+        }
+      } finally {
+        if (epoch === recycleEpoch) {
+          recyclePromise = null;
+        }
+      }
+    };
+
+    recyclePromise = run();
+    return recyclePromise;
+  };
 
   return {
+    prepareAudioTurn: (explicitHub?: Warehouse | null, explicitLang?: ReplyLanguage) => {
+      if (closed) return;
+      if (explicitHub !== undefined) {
+        activeHub = explicitHub;
+      }
+      if (explicitLang && explicitLang !== currentReplyLanguage) {
+        currentReplyLanguage = explicitLang;
+        void recycleSession(false);
+        return;
+      }
+      if (recyclePromise) return;
+      sendTurnPrefix(session);
+    },
     sendAudio: (base64Pcm16k: string) => {
       if (closed) return;
+      if (recyclePromise) {
+        pendingAudioQueue.push(base64Pcm16k);
+        return;
+      }
       try {
+        if (!turnPrefixSentThisTurn) {
+          sendTurnPrefix(session);
+        }
         session.sendRealtimeInput({
           audio: { data: base64Pcm16k, mimeType: 'audio/pcm;rate=16000' },
         });
@@ -1155,6 +1382,10 @@ export async function createLiveSession(
     },
     endAudioStream: () => {
       if (closed) return;
+      if (recyclePromise) {
+        pendingAudioEnd = true;
+        return;
+      }
       try {
         session.sendRealtimeInput({ audioStreamEnd: true });
       } catch {
@@ -1166,7 +1397,7 @@ export async function createLiveSession(
       activeHub = hub;
       pushSystemInstructionUpdate(session);
     },
-    sendText: (
+    sendText: async (
       text: string,
       explicitPendingSku?: string,
       explicitPendingQuery?: string,
@@ -1174,16 +1405,22 @@ export async function createLiveSession(
     ) => {
       if (closed) return;
       try {
+        if (recyclePromise) {
+          await recyclePromise;
+        }
+        if (closed) return;
+
         if (explicitActiveHub !== undefined) {
           activeHub = explicitActiveHub;
         }
         const norm = normalizeTranscript(text);
-        if (norm.hubs.length === 1) {
-          turnHubDetected = norm.hubs[0];
-          if (activeHub !== norm.hubs[0]) {
-            activeHub = norm.hubs[0];
-            handlers.onHubDetected(norm.hubs[0]);
-          }
+        const rawHubs = detectRawTranscriptHubs(text);
+        if (!activeHub && rawHubs.length === 1) {
+          turnHubDetected = rawHubs[0];
+          activeHub = rawHubs[0];
+          handlers.onHubDetected(rawHubs[0]);
+        } else if (rawHubs.length === 1) {
+          turnHubDetected = rawHubs[0];
         }
         pushSystemInstructionUpdate(session);
 
@@ -1191,23 +1428,26 @@ export async function createLiveSession(
         const activeQuery = explicitPendingQuery || pendingClarificationQuery;
         let outbound = norm.normalizedText || text;
 
-        if (activeSku && norm.hubs.length > 0 && norm.skus.length === 0) {
+        if (activeSku && rawHubs.length === 1 && norm.skus.length === 0) {
           pendingClarificationSku = activeSku;
           currentTurnUtterance = `${outbound} ${activeSku}`;
-          outbound = `${outbound} (Context: ACTIVE HUB is ${norm.hubs[0]} for ${activeSku}. Call get_forecast(sku="${activeSku}", warehouse="${norm.hubs[0]}") immediately and answer straight away.)`;
-        } else if (activeQuery && norm.hubs.length > 0 && norm.skus.length === 0) {
+          outbound = `${outbound} (Context: ACTIVE HUB is ${rawHubs[0]} for ${activeSku}. Call get_forecast(sku="${activeSku}", warehouse="${rawHubs[0]}") immediately and answer straight away.)`;
+        } else if (activeQuery && rawHubs.length === 1 && norm.skus.length === 0) {
           pendingClarificationQuery = undefined;
-          currentTurnUtterance = `${activeQuery} ${norm.hubs[0]}`;
-          outbound = `${activeQuery} (ACTIVE HUB = ${norm.hubs[0]}. Answer for ${norm.hubs[0]} straight away.)`;
+          currentTurnUtterance = `${activeQuery} ${rawHubs[0]}`;
+          outbound = `${activeQuery} (ACTIVE HUB = ${rawHubs[0]}. Answer for ${rawHubs[0]} straight away.)`;
         } else {
-          currentTurnUtterance = outbound;
+          currentTurnUtterance = text;
         }
 
         rejectedLanguageThisTurn =
           currentReplyLanguage === 'Auto' && !isSupportedLanguageTranscript(currentTurnUtterance);
+        const prefix = buildPerTurnClientPrefix(currentReplyLanguage, activeHub);
         const finalOutbound = rejectedLanguageThisTurn
-          ? `User said "${text}" which is not Tamil, Hindi, or English. Say ONLY: "Sorry, clear-aa kekkala, once more sollunga" and wait.`
-          : outbound;
+          ? `${prefix}\nUser said "${text}" which is not Tamil, Hindi, or English. Say ONLY: "Sorry, clear-aa kekkala, once more sollunga" and wait.`
+          : `${prefix}\n${outbound}`;
+
+        turnPrefixSentThisTurn = true;
         session.sendClientContent({
           turns: [{ role: 'user', parts: [{ text: finalOutbound }] }],
           turnComplete: true,
@@ -1218,21 +1458,24 @@ export async function createLiveSession(
     },
     setReplyLanguage: (lang: ReplyLanguage) => {
       if (closed) return;
+      if (currentReplyLanguage === lang) return;
       currentReplyLanguage = lang;
       rejectedLanguageThisTurn = false;
-      pushSystemInstructionUpdate(session);
+      void recycleSession(false);
     },
     notifyActionResolved: (action: PendingAction) => {
       if (closed) return;
       try {
+        actionCompletedThisTurn = true;
+        const prefix = buildPerTurnClientPrefix(currentReplyLanguage, activeHub);
         const langTarget =
           currentReplyLanguage !== 'Auto'
             ? `strictly in ${currentReplyLanguage}`
             : "in the user's language";
         const msg =
           action.status === 'confirmed'
-            ? `User tapped Confirm. Action ${action.action} (${action.readback}) is now executed with ID ${action.resultId}. Speak one short sentence confirming the result and ID ${action.resultId} ${langTarget}.`
-            : `User tapped Cancel. Action ${action.action} is cancelled. Speak one short sentence acknowledging cancellation ${langTarget}.`;
+            ? `${prefix}\nUser tapped Confirm. Action ${action.action} (${action.readback}) is now executed with ID ${action.resultId}. Speak one short sentence confirming the result and ID ${action.resultId} ${langTarget}.`
+            : `${prefix}\nUser tapped Cancel. Action ${action.action} is cancelled. Speak one short sentence acknowledging cancellation ${langTarget}.`;
         session.sendClientContent({
           turns: [{ role: 'user', parts: [{ text: msg }] }],
           turnComplete: true,
@@ -1243,6 +1486,8 @@ export async function createLiveSession(
     },
     close: () => {
       closed = true;
+      pendingAudioQueue = [];
+      suppressedCloseSessions.add(session);
       try {
         session.close();
       } catch {
@@ -1357,11 +1602,14 @@ export async function runTextAgentTurn(
   const effectiveReplyLang: ReplyLanguage = options.replyLanguage ?? 'Tanglish';
 
   const norm = normalizeTranscript(prompt);
+  const rawHubs = detectRawTranscriptHubs(prompt);
   const normalizedPrompt = norm.normalizedText || prompt;
   const scope = extractHubScope(normalizedPrompt);
 
-  const hubDetected: Warehouse | undefined = norm.hubs.length === 1 ? norm.hubs[0] : undefined;
-  const effectiveActiveHub: Warehouse | null = hubDetected ?? options.activeHub ?? null;
+  // Selected hub pill ALWAYS takes precedence over transcript detection; when no pill is selected, exact single raw match auto-selects it
+  const hubDetected: Warehouse | undefined =
+    !options.activeHub && rawHubs.length === 1 ? rawHubs[0] : undefined;
+  const effectiveActiveHub: Warehouse | null = options.activeHub ?? hubDetected ?? null;
 
   const priorClarificationSku =
     options.pendingSku || (options.allowActions ? store.getLastTextClarificationSku() : undefined);
@@ -1369,23 +1617,26 @@ export async function runTextAgentTurn(
     options.pendingQuery || (options.allowActions ? store.getLastTextClarificationQuery() : undefined);
 
   const carriedSku =
-    priorClarificationSku && norm.hubs.length === 1 && norm.skus.length === 0
+    priorClarificationSku && rawHubs.length === 1 && norm.skus.length === 0
       ? priorClarificationSku
       : undefined;
   const carriedQuery =
-    !carriedSku && priorClarificationQuery && norm.hubs.length === 1 && norm.skus.length === 0
+    !carriedSku && priorClarificationQuery && rawHubs.length === 1 && norm.skus.length === 0
       ? priorClarificationQuery
       : undefined;
 
   const displaySkus = norm.skus.length > 0 ? norm.skus : carriedSku ? [carriedSku] : [];
-  const normalizedQuery = formatNormalizedLabel(norm.hubs, displaySkus);
+  const normalizedQuery = formatNormalizedLabel(
+    rawHubs.length > 0 ? rawHubs : norm.hubs,
+    displaySkus
+  );
 
   const logTurn = (used?: Warehouse) => {
     console.log(
       '[Chatter Text Turn]',
       JSON.stringify({
         rawTranscript: prompt,
-        hubDetected: norm.hubs.length > 0 ? norm.hubs.join(', ') : null,
+        hubDetected: rawHubs.length > 0 ? rawHubs.join(', ') : null,
         hubUsed: used || null,
       })
     );
@@ -1429,19 +1680,25 @@ export async function runTextAgentTurn(
     };
   }
 
-  // Requirement 4: If NO active hub pill is selected and NO hub was heard, ask with the 3 hub chips
+  const looksLikeStockTransfer =
+    rawHubs.length >= 2 &&
+    /\b(transfer|move|shift|pannalama|pannunga|bhej)\b/i.test(normalizedPrompt);
+
+  // Requirement 2: When NO pill is selected and raw regex finds 0 or >1 hubs, ask with 3 chips (never let model choose)
   const needsHubClarification =
-    scope.explicitHubs.length === 0 &&
+    Boolean(options.allowActions) &&
     !effectiveActiveHub &&
-    !scope.wantsAll &&
-    !scope.wantsSame &&
+    rawHubs.length !== 1 &&
+    !looksLikeStockTransfer &&
     !scope.unsupportedCity &&
     !/\b(sop-\d+|sop|tkt-\d+)\b/i.test(normalizedPrompt) &&
+    !isExplicitConfirmOrCancel(prompt, 'confirm') &&
+    !isExplicitConfirmOrCancel(prompt, 'cancel') &&
     (norm.skus.length > 0 ||
-      (Boolean(options.allowActions) &&
-        /\b(stock|forecast|ticket|tickets|open|escalated|resolved|in progress|transfer|po|order|conveyor|scanner|truck|belt|pallet|evlo|kitna|irukku|batao|status|check|show)\b/i.test(
-          normalizedPrompt
-        )));
+      rawHubs.length > 1 ||
+      /\b(stock|forecast|ticket|tickets|open|escalated|resolved|in progress|transfer|po|order|conveyor|scanner|truck|belt|pallet|evlo|kitna|irukku|batao|status|check|show)\b/i.test(
+        normalizedPrompt
+      ));
 
   if (needsHubClarification) {
     const clarifySku = norm.skus[0];
@@ -1451,7 +1708,7 @@ export async function runTextAgentTurn(
         store.setLastTextClarificationQuery(undefined);
       } else {
         store.setLastTextClarificationSku(undefined);
-        store.setLastTextClarificationQuery(normalizedPrompt);
+        store.setLastTextClarificationQuery(prompt);
       }
     }
     logTurn(undefined);
@@ -1464,7 +1721,7 @@ export async function runTextAgentTurn(
       normalizedQuery,
       hubChoices: ['Chennai', 'Delhi', 'Pune'],
       hubPromptSku: clarifySku,
-      hubPromptQuery: clarifySku ? undefined : normalizedPrompt,
+      hubPromptQuery: clarifySku ? undefined : prompt,
       latencyMs: Date.now() - startedAt,
       promptTokens: 0,
       candidatesTokens: 0,
@@ -1477,7 +1734,6 @@ export async function runTextAgentTurn(
   const toolsCalled: string[] = [];
   let pendingAction: PendingAction | undefined;
   let resolvedAction: PendingAction | undefined;
-  let lastExplicitHub: HubName | undefined;
   let hubPromptSku: string | undefined;
   let hubPromptQuery: string | undefined;
   let hubUsed: Warehouse | undefined;
@@ -1486,11 +1742,11 @@ export async function runTextAgentTurn(
   let candidatesTokens = 0;
 
   let modelPrompt = normalizedPrompt;
-  let effectiveUtterance = normalizedPrompt;
+  let effectiveUtterance = prompt;
 
   // Follow-up hub reply or chip tap keeps previous SKU or previous query and answers straight away
-  if (carriedSku && norm.hubs.length === 1) {
-    const chosenHub = norm.hubs[0];
+  if (carriedSku && rawHubs.length === 1) {
+    const chosenHub = rawHubs[0];
     hubUsed = chosenHub;
     if (options.allowActions) {
       store.setLastTextClarificationSku(undefined);
@@ -1516,13 +1772,13 @@ export async function runTextAgentTurn(
           estimatedCostUsd: 0,
         };
       }
-      effectiveUtterance = `${normalizedPrompt} ${carriedSku}`;
+      effectiveUtterance = `${prompt} ${carriedSku}`;
       modelPrompt = `Manager replied "${normalizedPrompt}" selecting hub ${chosenHub} for the previous ${carriedSku} question. Do NOT ask for the hub or SKU again. Answer straight away in 1-2 short sentences starting with "${chosenHub} la ${carriedSku}..." using ONLY this exact grounded record:\n${JSON.stringify(
         preFetched.records[0]
       )}`;
     }
-  } else if (carriedQuery && norm.hubs.length === 1) {
-    const chosenHub = norm.hubs[0];
+  } else if (carriedQuery && rawHubs.length === 1) {
+    const chosenHub = rawHubs[0];
     hubUsed = chosenHub;
     if (options.allowActions) {
       store.setLastTextClarificationSku(undefined);
@@ -1530,13 +1786,16 @@ export async function runTextAgentTurn(
     }
     effectiveUtterance = `${carriedQuery} ${chosenHub}`;
     modelPrompt = `${carriedQuery} (ACTIVE HUB = ${chosenHub}. Use ${chosenHub} and answer straight away without asking again.)`;
-  } else if (options.allowActions && (norm.hubs.length > 0 || norm.skus.length > 0)) {
+  } else if (options.allowActions && (rawHubs.length > 0 || norm.skus.length > 0)) {
     store.setLastTextClarificationSku(undefined);
     store.setLastTextClarificationQuery(undefined);
   }
 
   const ai = getAiClient();
-  const contents: Content[] = [{ role: 'user', parts: [{ text: modelPrompt }] }];
+  const perTurnPrefix = buildPerTurnClientPrefix(effectiveReplyLang, effectiveActiveHub);
+  const contents: Content[] = [
+    { role: 'user', parts: [{ text: `${perTurnPrefix}\n${modelPrompt}` }] },
+  ];
   const toolDeclarations = options.allowActions ? TOOL_DECLARATIONS : LOOKUP_TOOL_DECLARATIONS;
   const systemInstruction = buildSystemInstruction(effectiveReplyLang, effectiveActiveHub);
 
@@ -1574,11 +1833,7 @@ export async function runTextAgentTurn(
             allowActions: Boolean(options.allowActions),
             replyLanguage: effectiveReplyLang,
             activeHub: effectiveActiveHub,
-            lastExplicitHub,
             pendingClarificationSku: carriedSku,
-            onExplicitHubUsed: (hub) => {
-              lastExplicitHub = hub;
-            },
             onHubUsed: (hub) => {
               hubUsed = hub;
             },

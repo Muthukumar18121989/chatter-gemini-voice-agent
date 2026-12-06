@@ -27,7 +27,11 @@ import {
   downsampleBuffer,
   float32ToBase64Pcm16,
 } from '../utils/audio';
-import { formatNormalizedLabel, normalizeTranscript } from '../utils/normalize';
+import {
+  detectRawTranscriptHubs,
+  formatNormalizedLabel,
+  normalizeTranscript,
+} from '../utils/normalize';
 import { ConfirmationCard } from './ConfirmationCard';
 import { SourceChipList } from './SourceChipList';
 import { VOICE_STATE_LABELS, VoiceOrb, type VoiceState } from './VoiceOrb';
@@ -683,6 +687,15 @@ export function TalkScreen({
                   activeHub: selectedHubRef.current,
                 })
               );
+              if (isPttActiveRef.current) {
+                ws.send(
+                  JSON.stringify({
+                    type: 'turn_start',
+                    activeHub: selectedHubRef.current,
+                    replyLanguage: replyLanguageRef.current,
+                  })
+                );
+              }
             } catch {
               // Ignore socket write race
             }
@@ -691,7 +704,7 @@ export function TalkScreen({
 
           if (msg.type === 'input_transcript' && msg.text) {
             lastVoiceActiveAtRef.current = performance.now();
-            if (msg.detectedHub) {
+            if (msg.detectedHub && !selectedHubRef.current) {
               updateSelectedHub(msg.detectedHub, false);
             }
             appendUserTranscript(msg.text, msg.normalizedLabel);
@@ -699,7 +712,9 @@ export function TalkScreen({
           }
 
           if (msg.type === 'hub_detected' && msg.hub) {
-            updateSelectedHub(msg.hub, false);
+            if (!selectedHubRef.current) {
+              updateSelectedHub(msg.hub, false);
+            }
             return;
           }
 
@@ -970,7 +985,6 @@ export function TalkScreen({
 
   const handlePttStart = useCallback(() => {
     if (!isActiveTabRef.current || isPttActiveRef.current) return;
-    isPttActiveRef.current = true;
     pttFramesSentRef.current = 0;
 
     // Barge-in immediately if Chatter is currently speaking
@@ -983,17 +997,24 @@ export function TalkScreen({
     speechEndedAtRef.current = 0;
 
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      // Send pre-turn language & hub clientContent trigger BEFORE enabling audio frames
       try {
         wsRef.current.send(
-          JSON.stringify({ type: 'set_active_hub', activeHub: selectedHubRef.current })
+          JSON.stringify({
+            type: 'turn_start',
+            activeHub: selectedHubRef.current,
+            replyLanguage: replyLanguageRef.current,
+          })
         );
       } catch {
         // Ignore
       }
+      isPttActiveRef.current = true;
       setLiveState('listening');
       return;
     }
 
+    isPttActiveRef.current = true;
     if (!isStartingRef.current && voiceStateRef.current !== 'connecting') {
       void startSession(false);
     }
@@ -1135,24 +1156,26 @@ export function TalkScreen({
     }
 
     const norm = normalizeTranscript(trimmed);
-    const detectedSingleHub = norm.hubs.length === 1 ? norm.hubs[0] : undefined;
-    if (detectedSingleHub) {
+    const rawHubs = detectRawTranscriptHubs(trimmed);
+    const detectedSingleHub = rawHubs.length === 1 ? rawHubs[0] : undefined;
+    if (!selectedHubRef.current && detectedSingleHub) {
       updateSelectedHub(detectedSingleHub);
     }
 
-    const effectiveHubForTurn = detectedSingleHub ?? (isolated ? null : selectedHubRef.current);
+    const effectiveHubForTurn =
+      selectedHubRef.current ?? (detectedSingleHub ?? null);
 
     const carriedSku =
-      !isolated && norm.hubs.length === 1 && norm.skus.length === 0
+      !isolated && rawHubs.length === 1 && norm.skus.length === 0
         ? activeClarificationSkuRef.current || undefined
         : undefined;
     const carriedQuery =
-      !isolated && !carriedSku && norm.hubs.length === 1 && norm.skus.length === 0
+      !isolated && !carriedSku && rawHubs.length === 1 && norm.skus.length === 0
         ? activeClarificationQueryRef.current || undefined
         : undefined;
 
     const immediateNormalizedLabel = formatNormalizedLabel(
-      norm.hubs,
+      rawHubs.length > 0 ? rawHubs : norm.hubs,
       norm.skus.length > 0 ? norm.skus : carriedSku ? [carriedSku] : []
     );
 

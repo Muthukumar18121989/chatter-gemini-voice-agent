@@ -295,7 +295,19 @@ async function startServer() {
           decision?: 'confirm' | 'cancel';
         };
 
-        if (msg.type === 'audio' && typeof msg.audio === 'string' && liveSession) {
+        if (msg.type === 'turn_start' && liveSession) {
+          const explicitHub =
+            msg.activeHub !== undefined ? parseValidHub(msg.activeHub) : undefined;
+          const explicitLang =
+            typeof msg.replyLanguage === 'string' &&
+            VALID_REPLY_LANGS.includes(msg.replyLanguage as ReplyLanguage)
+              ? (msg.replyLanguage as ReplyLanguage)
+              : undefined;
+          if (explicitLang) {
+            store.updateSettings({ replyLanguage: explicitLang });
+          }
+          liveSession.prepareAudioTurn(explicitHub, explicitLang);
+        } else if (msg.type === 'audio' && typeof msg.audio === 'string' && liveSession) {
           liveSession.sendAudio(msg.audio);
         } else if (msg.type === 'audio_end' && liveSession) {
           liveSession.endAudioStream();
