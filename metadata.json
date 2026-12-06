@@ -1,0 +1,6 @@
+{
+  "name": "Chatter",
+  "description": "Mobile-first multilingual voice-to-voice decision agent for warehouse floor managers powered by Gemini Live API.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

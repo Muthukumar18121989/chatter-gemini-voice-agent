@@ -1,0 +1,167 @@
+[
+  {
+    "id": "TKT-201",
+    "warehouse": "Chennai",
+    "summary": "Main sorter conveyor Lane 2 photo-eye sensor fault causing diverter stoppages",
+    "category": "Equipment",
+    "priority": "P1 - Critical",
+    "status": "In Progress",
+    "assignee": "Karthik R. (Controls)",
+    "createdAt": "2026-12-02T04:15:00Z",
+    "notes": "Outbound totes rerouted to Manual Sort Lane B per SOP-05."
+  },
+  {
+    "id": "TKT-202",
+    "warehouse": "Delhi",
+    "summary": "3 handheld RF scanners in Zone C dropping WMS Wi-Fi every 10 minutes",
+    "category": "IT Hardware",
+    "priority": "P2 - High",
+    "status": "Open",
+    "assignee": "Neha Verma (IT Support)",
+    "createdAt": "2026-12-02T05:10:00Z",
+    "notes": "Hot spares issued from Cage 2; access point AP-D04 signal check pending."
+  },
+  {
+    "id": "TKT-203",
+    "warehouse": "Pune",
+    "summary": "Late inbound truck TN-09-BL-4412 (BlueDart Linehaul) delayed 95 mins at NH48",
+    "category": "Yard & Inbound",
+    "priority": "P2 - High",
+    "status": "Open",
+    "assignee": "Rohan Kulkarni (Yard)",
+    "createdAt": "2026-12-02T06:20:00Z",
+    "notes": "Reassigned from Dock 3 to Overflow Dock 11. Carries 14 pallets of packaging."
+  },
+  {
+    "id": "TKT-204",
+    "warehouse": "Chennai",
+    "summary": "Cold Chamber A temperature drifted to 9.2°C for 25 minutes during defrost cycle",
+    "category": "Cold Chain",
+    "priority": "P1 - Critical",
+    "status": "Escalated",
+    "assignee": "Priya Nair (QA Lead)",
+    "createdAt": "2026-12-02T03:40:00Z",
+    "notes": "12 pallets moved to Cold Chamber B; Batch CC-882 quarantined in Zone Q per SOP-03."
+  },
+  {
+    "id": "TKT-205",
+    "warehouse": "Delhi",
+    "summary": "Hydraulic dock leveler stuck at Dock Gate 6",
+    "category": "Facilities",
+    "priority": "P2 - High",
+    "status": "In Progress",
+    "assignee": "Amit Singh (Facilities)",
+    "createdAt": "2026-12-01T18:30:00Z",
+    "notes": "Waiting on hydraulic seal valve replacement; Dock 6 tagged out of service."
+  },
+  {
+    "id": "TKT-206",
+    "warehouse": "Pune",
+    "summary": "Thermal label printer #P-08 producing faded barcodes on 4x6 rolls",
+    "category": "IT Hardware",
+    "priority": "P3 - Medium",
+    "status": "Resolved",
+    "assignee": "Sneha Joshi (IT Support)",
+    "createdAt": "2026-12-01T14:00:00Z",
+    "notes": "Printhead cleaned and ribbon tension calibrated. Verified scan grade A."
+  },
+  {
+    "id": "TKT-207",
+    "warehouse": "Delhi",
+    "summary": "Inbound conveyor belt #3 slipping under heavy carton load",
+    "category": "Equipment",
+    "priority": "P1 - Critical",
+    "status": "Open",
+    "assignee": "Vikram Rao (Maintenance)",
+    "createdAt": "2026-12-02T07:05:00Z",
+    "notes": "Drive belt wear visible; only 2 spare SKU-117 belts left in Delhi crib."
+  },
+  {
+    "id": "TKT-208",
+    "warehouse": "Chennai",
+    "summary": "Late inbound reefer truck KA-01-HG-9021 delayed 2 hours due to toll congestion",
+    "category": "Yard & Inbound",
+    "priority": "P2 - High",
+    "status": "Open",
+    "assignee": "Suresh Babu (Gate)",
+    "createdAt": "2026-12-02T07:30:00Z",
+    "notes": "Carrying replenishment Cold-Pack Gel Bricks. Dock 12 held open."
+  },
+  {
+    "id": "TKT-209",
+    "warehouse": "Pune",
+    "summary": "Reach truck #FL-14 battery charger throwing E-04 overcurrent fault",
+    "category": "Material Handling",
+    "priority": "P2 - High",
+    "status": "In Progress",
+    "assignee": "Manoj Patil (Fleet)",
+    "createdAt": "2026-12-02T02:50:00Z",
+    "notes": "Reach truck moved to Bay 2 charger; electrician inspecting Bay 4 rectifier."
+  },
+  {
+    "id": "TKT-210",
+    "warehouse": "Delhi",
+    "summary": "Damaged pallet of EPS Pharma Boxes (40 units crushed) on inbound PO-8810",
+    "category": "Receiving & Claims",
+    "priority": "P2 - High",
+    "status": "Open",
+    "assignee": "Deepak Sharma (Inbound)",
+    "createdAt": "2026-12-02T05:45:00Z",
+    "notes": "Quarantined in Red Hold Bay per SOP-08; photos uploaded to carrier claim."
+  },
+  {
+    "id": "TKT-211",
+    "warehouse": "Chennai",
+    "summary": "Packing Station 4 RF scanner trigger unresponsive",
+    "category": "IT Hardware",
+    "priority": "P3 - Medium",
+    "status": "Open",
+    "assignee": "Arun Kumar (IT Support)",
+    "createdAt": "2026-12-02T08:10:00Z",
+    "notes": "Operator swapped with spare unit #RF-29 from Cage 2 per SOP-06."
+  },
+  {
+    "id": "TKT-212",
+    "warehouse": "Pune",
+    "summary": "WMS pick-wave sync lag of 90 seconds during morning shift peak",
+    "category": "WMS Software",
+    "priority": "P2 - High",
+    "status": "Escalated",
+    "assignee": "IT Core Ops",
+    "createdAt": "2026-12-02T06:00:00Z",
+    "notes": "Database index lock reported to central WMS engineering."
+  },
+  {
+    "id": "TKT-213",
+    "warehouse": "Chennai",
+    "summary": "Shrink-wrap turntable at Dispatch Bay 2 making grinding noise",
+    "category": "Equipment",
+    "priority": "P3 - Medium",
+    "status": "Resolved",
+    "assignee": "Murugan S. (Maintenance)",
+    "createdAt": "2026-12-01T11:20:00Z",
+    "notes": "Bearing lubricated and chain tension reset."
+  },
+  {
+    "id": "TKT-214",
+    "warehouse": "Delhi",
+    "summary": "Late inbound truck HR-55-AK-3310 arrived 75 mins late without ASN scan",
+    "category": "Yard & Inbound",
+    "priority": "P3 - Medium",
+    "status": "In Progress",
+    "assignee": "Nitin Gupta (Yard)",
+    "createdAt": "2026-12-02T04:55:00Z",
+    "notes": "Manual blind-receiving started at Overflow Dock 11."
+  },
+  {
+    "id": "TKT-215",
+    "warehouse": "Pune",
+    "summary": "Cold Room Annex door strip curtain torn on east edge",
+    "category": "Cold Chain",
+    "priority": "P3 - Medium",
+    "status": "Open",
+    "assignee": "Rohan Kulkarni (Facilities)",
+    "createdAt": "2026-12-02T07:50:00Z",
+    "notes": "Temperature currently holding at 4.5°C; PVC strip replacement scheduled for 14:00."
+  }
+]

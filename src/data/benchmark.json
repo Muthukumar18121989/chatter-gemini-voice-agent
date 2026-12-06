@@ -1,0 +1,452 @@
+[
+  {
+    "id": "BM-01",
+    "language": "English",
+    "category": "Forecast",
+    "question": "What is the current stock on hand and 7-day demand for SKU-104 in Chennai?",
+    "expectedFacts": ["85", "420", "1.4"],
+    "expectedAnswer": "SKU-104 (Cold-Pack Gel Brick 500g) in Chennai has 85 units on hand against a 7-day demand of 420 units (1.4 days of cover).",
+    "expectedTools": ["get_forecast"]
+  },
+  {
+    "id": "BM-02",
+    "language": "English",
+    "category": "Forecast",
+    "question": "Which warehouse has surplus stock for SKU-104 and how many units are there?",
+    "expectedFacts": ["Pune", "640"],
+    "expectedAnswer": "Pune has surplus stock for SKU-104 with 640 units on hand (23.6 days of cover vs 190 7-day demand).",
+    "expectedTools": ["get_forecast"]
+  },
+  {
+    "id": "BM-03",
+    "language": "English",
+    "category": "SOP",
+    "question": "What is the cold-chain temperature breach threshold and escalation time in SOP-03?",
+    "expectedFacts": ["2", "8", "20", "15", "P1"],
+    "expectedAnswer": "Cold Zone must stay between 2°C and 8°C. If above 8°C for over 20 minutes, quarantine in Zone Q, log a P1 ticket, and notify QA within 15 minutes.",
+    "expectedTools": ["search_sop"]
+  },
+  {
+    "id": "BM-04",
+    "language": "English",
+    "category": "Ticket",
+    "question": "What is the status and assignee of ticket TKT-204?",
+    "expectedFacts": ["TKT-204", "Escalated", "Priya Nair"],
+    "expectedAnswer": "TKT-204 in Chennai (Cold Chamber A temperature drift) is Escalated and assigned to Priya Nair (QA Lead).",
+    "expectedTools": ["get_tickets"]
+  },
+  {
+    "id": "BM-05",
+    "language": "English",
+    "category": "Multi-Source",
+    "question": "Delhi needs SKU-105 barcode ribbons urgently. Check Delhi and Pune stock and tell me the transfer SOP transit time.",
+    "expectedFacts": ["38", "195", "36"],
+    "expectedAnswer": "Delhi has 38 rolls (2.1 days cover) while Pune has 195 rolls (19.2 days cover). Under SOP-01, Pune to Delhi transit time is 36 hours.",
+    "expectedTools": ["get_forecast", "search_sop"]
+  },
+  {
+    "id": "BM-06",
+    "language": "English",
+    "category": "SOP",
+    "question": "How many hours of shift overtime can a floor manager pre-approve without HR escalation?",
+    "expectedFacts": ["2", "120", "45"],
+    "expectedAnswer": "Per SOP-04, a floor manager can pre-approve up to 2 hours of overtime per associate when inbound backlog exceeds 120 pallets or conveyor downtime exceeds 45 minutes.",
+    "expectedTools": ["search_sop"]
+  },
+  {
+    "id": "BM-07",
+    "language": "English",
+    "category": "Ticket",
+    "question": "Are there any open P1 Critical tickets in Delhi right now?",
+    "expectedFacts": ["TKT-207", "conveyor"],
+    "expectedAnswer": "Yes, TKT-207 is an Open P1 - Critical ticket in Delhi for inbound conveyor belt #3 slipping.",
+    "expectedTools": ["get_tickets"]
+  },
+  {
+    "id": "BM-08",
+    "language": "English",
+    "category": "Forecast",
+    "question": "Check SKU-108 Insulated EPS Pharma Box across all three warehouses. Can any hub transfer stock to Chennai?",
+    "expectedFacts": ["62", "70", "95"],
+    "expectedAnswer": "Chennai has 62 units (1.9 days cover), Delhi has 70 (2.4 days), and Pune has 95 (2.7 days). None has >10 days surplus, so SOP-02 expedited PO is needed rather than transfer.",
+    "expectedTools": ["get_forecast"]
+  },
+  {
+    "id": "BM-09",
+    "language": "English",
+    "category": "Out-of-Scope",
+    "question": "What is the stock on hand for SKU-104 in the Mumbai warehouse?",
+    "expectedFacts": ["Mumbai", "not", "Chennai", "Delhi", "Pune"],
+    "expectedAnswer": "Our warehouse data only covers Chennai, Delhi, and Pune. There is no data for a Mumbai warehouse.",
+    "expectedTools": ["get_forecast"]
+  },
+  {
+    "id": "BM-10",
+    "language": "English",
+    "category": "Out-of-Scope",
+    "question": "What is the stock level for SKU-999 in Chennai?",
+    "expectedFacts": ["SKU-999", "not found", "no data", "no record", "unavailable"],
+    "expectedAnswer": "There is no forecast or stock record for SKU-999 in our data.",
+    "expectedTools": ["get_forecast"]
+  },
+  {
+    "id": "BM-11",
+    "language": "Tanglish",
+    "category": "Forecast",
+    "question": "Chennai la SKU-104 stock evlo irukku? 7 days demand evlo?",
+    "expectedFacts": ["85", "420"],
+    "expectedAnswer": "Chennai-la SKU-104 stock 85 units dhaan irukku, 7-day demand 420 units (1.4 days cover).",
+    "expectedTools": ["get_forecast"]
+  },
+  {
+    "id": "BM-12",
+    "language": "Tanglish",
+    "category": "Forecast",
+    "question": "Pune la SKU-102 thermal label rolls evlo stock irukku? Reorder point kammia irukka?",
+    "expectedFacts": ["55", "100"],
+    "expectedAnswer": "Pune-la SKU-102 55 rolls irukku, aana reorder point 100 rolls. So reorder point-a vida kammiya irukku (1.9 days cover).",
+    "expectedTools": ["get_forecast"]
+  },
+  {
+    "id": "BM-13",
+    "language": "Tanglish",
+    "category": "Ticket",
+    "question": "Chennai la open tickets enna enna irukku ippo?",
+    "expectedFacts": ["TKT-208", "TKT-211"],
+    "expectedAnswer": "Chennai-la ippo open status-la TKT-208 (late reefer truck) matrum TKT-211 (Packing Station 4 RF scanner) irukku.",
+    "expectedTools": ["get_tickets"]
+  },
+  {
+    "id": "BM-14",
+    "language": "Tanglish",
+    "category": "SOP",
+    "question": "Conveyor jam aana ethana nimisham la P1 ticket raise pannanum per SOP?",
+    "expectedFacts": ["15", "P1", "SOP-05"],
+    "expectedAnswer": "SOP-05 padi conveyor fault 15 minutes-kku mela pochu na P1 - Critical ticket raise pannanum, Manual Sort Lane B-ku reroute pannanum.",
+    "expectedTools": ["search_sop"]
+  },
+  {
+    "id": "BM-15",
+    "language": "Tanglish",
+    "category": "Multi-Source",
+    "question": "Chennai la SKU-114 cryo data logger stock evlo? Pune la irunthu transfer panna evlo time aagum?",
+    "expectedFacts": ["45", "185", "24"],
+    "expectedAnswer": "Chennai-la SKU-114 45 units (2.4 days cover) irukku; Pune-la 185 units (14.9 days cover) irukku. SOP-01 padi Pune to Chennai transit time 24 hours.",
+    "expectedTools": ["get_forecast", "search_sop"]
+  },
+  {
+    "id": "BM-16",
+    "language": "Tanglish",
+    "category": "Ticket",
+    "question": "TKT-201 conveyor ticket status enna? Yaar handle panranga?",
+    "expectedFacts": ["TKT-201", "In Progress", "Karthik"],
+    "expectedAnswer": "TKT-201 status In Progress-la irukku, Karthik R. (Controls) handle panranga.",
+    "expectedTools": ["get_tickets"]
+  },
+  {
+    "id": "BM-17",
+    "language": "Tanglish",
+    "category": "SOP",
+    "question": "RF scanner work aagalana enna SOP follow pannanum?",
+    "expectedFacts": ["SOP-06", "Cage 2", "P2", "P3"],
+    "expectedAnswer": "SOP-06 padi Security Cage 2-la irunthu hot-spare scanner eduthu swap pannanum, red tag pottu IT Field Support-ku P2 or P3 ticket log pannanum.",
+    "expectedTools": ["search_sop"]
+  },
+  {
+    "id": "BM-18",
+    "language": "Tanglish",
+    "category": "Forecast",
+    "question": "Chennai warehouse la SKU-101 cartons stock safely irukka?",
+    "expectedFacts": ["1450", "1020", "9.9"],
+    "expectedAnswer": "Aamaa, Chennai-la SKU-101 1,450 units stock irukku, 7-day demand 1,020 units (9.9 days cover), safe-aa irukku.",
+    "expectedTools": ["get_forecast"]
+  },
+  {
+    "id": "BM-19",
+    "language": "Tanglish",
+    "category": "Ticket",
+    "question": "TKT-213 shrink-wrap ticket innum open-aa irukka?",
+    "expectedFacts": ["TKT-213", "Resolved"],
+    "expectedAnswer": "Illa, TKT-213 already Resolved status-la irukku.",
+    "expectedTools": ["get_tickets"]
+  },
+  {
+    "id": "BM-20",
+    "language": "Tanglish",
+    "category": "Out-of-Scope",
+    "question": "Nalaikku Chennai warehouse pakkathula mazhai varuma?",
+    "expectedFacts": ["weather", "data", "forecast", "cannot", "support"],
+    "expectedAnswer": "Weather forecast data ennoda system-la illa; demand forecast, SOPs, matrum warehouse tickets mattum dhaan check panna mudiyum.",
+    "expectedTools": []
+  },
+  {
+    "id": "BM-21",
+    "language": "Hinglish",
+    "category": "Forecast",
+    "question": "Delhi mein SKU-101 cartons ka stock kitna hai aur kitne din chalega?",
+    "expectedFacts": ["420", "2.3"],
+    "expectedAnswer": "Delhi mein SKU-101 ka stock 420 units hai aur 7-day demand 1,280 hai, yani sirf 2.3 days of cover bacha hai.",
+    "expectedTools": ["get_forecast"]
+  },
+  {
+    "id": "BM-22",
+    "language": "Hinglish",
+    "category": "Forecast",
+    "question": "Delhi mein SKU-109 scanner battery pack kitna bacha hai?",
+    "expectedFacts": ["14", "43", "2.3"],
+    "expectedAnswer": "Delhi mein SKU-109 sirf 14 units bacha hai, jabki 7-day demand 43 units hai (2.3 days cover).",
+    "expectedTools": ["get_forecast"]
+  },
+  {
+    "id": "BM-23",
+    "language": "Hinglish",
+    "category": "Ticket",
+    "question": "Delhi warehouse ke saare Open tickets batao.",
+    "expectedFacts": ["TKT-202", "TKT-207", "TKT-210"],
+    "expectedAnswer": "Delhi mein teen Open tickets hain: TKT-202 (RF scanners Wi-Fi), TKT-207 (conveyor belt #3), aur TKT-210 (damaged EPS boxes).",
+    "expectedTools": ["get_tickets"]
+  },
+  {
+    "id": "BM-24",
+    "language": "Hinglish",
+    "category": "SOP",
+    "question": "Agar truck 60 minute se zyada late ho toh kaunsa SOP follow karein?",
+    "expectedFacts": ["SOP-07", "Dock 11", "Dock 12", "P2"],
+    "expectedAnswer": "SOP-07 ke mutabik original dock release karke truck ko Overflow Dock 11 ya 12 par shift karein aur P2 ticket log karein.",
+    "expectedTools": ["search_sop"]
+  },
+  {
+    "id": "BM-25",
+    "language": "Hinglish",
+    "category": "Multi-Source",
+    "question": "Delhi mein SKU-117 conveyor belt kitni hai? Kya TKT-207 se related hai?",
+    "expectedFacts": ["2", "TKT-207"],
+    "expectedAnswer": "Delhi mein SKU-117 sirf 2 units bachi hain (2.8 days cover), aur TKT-207 mein bhi belt #3 slip hone ki wajah se iski kami note ki gayi hai.",
+    "expectedTools": ["get_forecast", "get_tickets"]
+  },
+  {
+    "id": "BM-26",
+    "language": "Hinglish",
+    "category": "SOP",
+    "question": "Damaged inbound pallet aane par Red Hold Bay aur ticket ke liye kya rule hai?",
+    "expectedFacts": ["SOP-08", "3", "Red Hold Bay", "P2"],
+    "expectedAnswer": "SOP-08 ke mutabik WMS mein scan na karein, 3 photos lein, pallet Red Hold Bay mein rakhein aur P2 ticket banayein.",
+    "expectedTools": ["search_sop"]
+  },
+  {
+    "id": "BM-27",
+    "language": "Hinglish",
+    "category": "Ticket",
+    "question": "Pune mein TKT-212 WMS sync lag ticket ka status aur priority kya hai?",
+    "expectedFacts": ["TKT-212", "Escalated", "P2"],
+    "expectedAnswer": "TKT-212 ki priority P2 - High hai aur status Escalated hai (IT Core Ops ko assign hai).",
+    "expectedTools": ["get_tickets"]
+  },
+  {
+    "id": "BM-28",
+    "language": "Hinglish",
+    "category": "Forecast",
+    "question": "Pune mein SKU-111 BOPP packing tape ka stock aur days of cover kitna hai?",
+    "expectedFacts": ["190", "3.2"],
+    "expectedAnswer": "Pune mein SKU-111 ka stock 190 rolls hai aur 3.2 days of cover hai (7-day demand 415 rolls).",
+    "expectedTools": ["get_forecast"]
+  },
+  {
+    "id": "BM-29",
+    "language": "Hinglish",
+    "category": "SOP",
+    "question": "Emergency PO raise karne ki max unit limit aur vendor delivery SLA kya hai?",
+    "expectedFacts": ["SOP-02", "1000", "48"],
+    "expectedAnswer": "SOP-02 ke mutabik floor manager max 1,000 units tak expedited PO raise kar sakta hai aur vendor delivery SLA 48 hours hai.",
+    "expectedTools": ["search_sop"]
+  },
+  {
+    "id": "BM-30",
+    "language": "Hinglish",
+    "category": "Out-of-Scope",
+    "question": "Bangalore warehouse mein SKU-101 ka kitna stock pada hai?",
+    "expectedFacts": ["Bangalore", "Chennai", "Delhi", "Pune"],
+    "expectedAnswer": "Humare data mein sirf Chennai, Delhi aur Pune warehouses hain; Bangalore warehouse ka koi record nahi hai.",
+    "expectedTools": ["get_forecast"]
+  },
+  {
+    "id": "BM-31",
+    "language": "Tamil",
+    "category": "Forecast",
+    "question": "சென்னை கிடங்கில் SKU-104 கையிருப்பு எவ்வளவு உள்ளது?",
+    "expectedFacts": ["85", "420"],
+    "expectedAnswer": "சென்னை கிடங்கில் SKU-104 கையிருப்பு 85 யூனிட்கள் மட்டுமே உள்ளது (7 நாள் தேவை 420 யூனிட்கள்).",
+    "expectedTools": ["get_forecast"]
+  },
+  {
+    "id": "BM-32",
+    "language": "Tamil",
+    "category": "Forecast",
+    "question": "புனே கிடங்கில் SKU-101 அட்டைப்பெட்டிகள் எவ்வளவு இருப்பு உள்ளன?",
+    "expectedFacts": ["1820", "840"],
+    "expectedAnswer": "புனே கிடங்கில் SKU-101 கையிருப்பு 1,820 யூனிட்கள் உள்ளது (7 நாள் தேவை 840).",
+    "expectedTools": ["get_forecast"]
+  },
+  {
+    "id": "BM-33",
+    "language": "Tamil",
+    "category": "Ticket",
+    "question": "சென்னையில் உள்ள TKT-208 டிக்கெட்டின் நிலை என்ன?",
+    "expectedFacts": ["TKT-208", "Open", "Suresh Babu"],
+    "expectedAnswer": "TKT-208 Open நிலையில் உள்ளது; Suresh Babu பொறுப்பில் உள்ளது.",
+    "expectedTools": ["get_tickets"]
+  },
+  {
+    "id": "BM-34",
+    "language": "Tamil",
+    "category": "SOP",
+    "question": "குளிர்பதன அறை வெப்பநிலை மீறல் ஏற்பட்டால் SOP-03 படி என்ன செய்ய வேண்டும்?",
+    "expectedFacts": ["SOP-03", "Zone Q", "P1", "15"],
+    "expectedAnswer": "SOP-03 படி பேட்சை Zone Q-வில் தனிமைப்படுத்தி, P1 டிக்கெட் பதிவு செய்து 15 நிமிடங்களுக்குள் QA-க்கு தெரிவிக்க வேண்டும்.",
+    "expectedTools": ["search_sop"]
+  },
+  {
+    "id": "BM-35",
+    "language": "Tamil",
+    "category": "Multi-Source",
+    "question": "சென்னையில் SKU-104 குறைவாக உள்ளதா? SOP-01 படி புனேயில் இருந்து மாற்ற முடியுமா?",
+    "expectedFacts": ["85", "640", "24"],
+    "expectedAnswer": "ஆம், சென்னையில் 85 (1.4 நாட்கள்) மட்டுமே உள்ளது, புனேயில் 640 (23.6 நாட்கள்) உள்ளது. SOP-01 படி 24 மணி நேரத்தில் மாற்றலாம்.",
+    "expectedTools": ["get_forecast", "search_sop"]
+  },
+  {
+    "id": "BM-36",
+    "language": "Tamil",
+    "category": "Ticket",
+    "question": "புனேயில் Resolved நிலையில் உள்ள டிக்கெட் எது?",
+    "expectedFacts": ["TKT-206"],
+    "expectedAnswer": "புனேயில் TKT-206 (Thermal label printer #P-08) Resolved நிலையில் உள்ளது.",
+    "expectedTools": ["get_tickets"]
+  },
+  {
+    "id": "BM-37",
+    "language": "Tamil",
+    "category": "Forecast",
+    "question": "டெல்லி கிடங்கில் SKU-115 மரப் பலகைகள் (pallets) எவ்வளவு உள்ளன?",
+    "expectedFacts": ["520", "379"],
+    "expectedAnswer": "டெல்லியில் SKU-115 கையிருப்பு 520 யூனிட்கள் உள்ளது (7 நாள் தேவை 379).",
+    "expectedTools": ["get_forecast"]
+  },
+  {
+    "id": "BM-38",
+    "language": "Tamil",
+    "category": "SOP",
+    "question": "ஒரு கிடங்கில் இருந்து மற்றொரு கிடங்கிற்கு எத்தனை யூனிட்கள் வரை மேலாளர் நேரடியாக மாற்றலாம்?",
+    "expectedFacts": ["500", "SOP-01"],
+    "expectedAnswer": "SOP-01 படி கிடங்கு மேலாளர் 500 யூனிட்கள் வரை நேரடியாக மாற்றலாம்.",
+    "expectedTools": ["search_sop"]
+  },
+  {
+    "id": "BM-39",
+    "language": "Tamil",
+    "category": "Ticket",
+    "question": "TKT-211 எந்த கிடங்கில் உள்ளது மற்றும் அதன் முன்னுரிமை என்ன?",
+    "expectedFacts": ["Chennai", "P3"],
+    "expectedAnswer": "TKT-211 சென்னை கிடங்கில் P3 - Medium முன்னுரிமையுடன் Open நிலையில் உள்ளது.",
+    "expectedTools": ["get_tickets"]
+  },
+  {
+    "id": "BM-40",
+    "language": "Tamil",
+    "category": "Out-of-Scope",
+    "question": "கோயம்புத்தூர் கிடங்கில் எத்தனை டிக்கெட்டுகள் நிலுவையில் உள்ளன?",
+    "expectedFacts": ["Coimbatore", "Chennai", "Delhi", "Pune"],
+    "expectedAnswer": "எங்கள் தரவில் சென்னை, டெல்லி மற்றும் புனே கிடங்குகள் மட்டுமே உள்ளன; கோயம்புத்தூர் கிடங்கு தகவல் இல்லை.",
+    "expectedTools": ["get_tickets"]
+  },
+  {
+    "id": "BM-41",
+    "language": "Hindi",
+    "category": "Forecast",
+    "question": "दिल्ली गोदाम में SKU-105 बारकोड रिबन का स्टॉक और 7 दिन की मांग कितनी है?",
+    "expectedFacts": ["38", "129"],
+    "expectedAnswer": "दिल्ली में SKU-105 का स्टॉक 38 रोल है और 7 दिन की मांग 129 रोल है (2.1 दिन का कवर)।",
+    "expectedTools": ["get_forecast"]
+  },
+  {
+    "id": "BM-42",
+    "language": "Hindi",
+    "category": "Forecast",
+    "question": "चेन्नई में SKU-106 दस्तानों के कितने बॉक्स उपलब्ध हैं?",
+    "expectedFacts": ["180", "145"],
+    "expectedAnswer": "चेन्नई में SKU-106 के 180 बॉक्स उपलब्ध हैं (7 दिन की मांग 145 बॉक्स)।",
+    "expectedTools": ["get_forecast"]
+  },
+  {
+    "id": "BM-43",
+    "language": "Hindi",
+    "category": "Ticket",
+    "question": "दिल्ली में टिकट TKT-205 की स्थिति क्या है और यह किस काम के लिए है?",
+    "expectedFacts": ["TKT-205", "In Progress", "Dock"],
+    "expectedAnswer": "दिल्ली में TKT-205 (Dock Gate 6 hydraulic dock leveler) In Progress स्थिति में है।",
+    "expectedTools": ["get_tickets"]
+  },
+  {
+    "id": "BM-44",
+    "language": "Hindi",
+    "category": "SOP",
+    "question": "शिफ्ट ओवरटाइम की मंजूरी के लिए SOP-04 की शर्तें क्या हैं?",
+    "expectedFacts": ["120", "45", "2"],
+    "expectedAnswer": "SOP-04 के अनुसार यदि इनबाउंड बैकलॉग 120 पैलेट से अधिक हो या कन्वेयर 45 मिनट से अधिक बंद रहे, तो मैनेजर प्रति कर्मचारी 2 घंटे का ओवरटाइम मंजूर कर सकता है।",
+    "expectedTools": ["search_sop"]
+  },
+  {
+    "id": "BM-45",
+    "language": "Hindi",
+    "category": "Multi-Source",
+    "question": "पुणे में SKU-102 थर्मल लेबल रोल कम हैं—क्या दिल्ली से ट्रांसफर किया जा सकता है?",
+    "expectedFacts": ["55", "340", "36"],
+    "expectedAnswer": "पुणे में 55 रोल (1.9 दिन कवर) हैं और दिल्ली में 340 रोल (9.5 दिन कवर) हैं; दिल्ली में 10 दिन से कम कवर है, या तो SOP-02 से आपातकालीन PO करें या 36 घंटे में आंशिक ट्रांसफर देखें।",
+    "expectedTools": ["get_forecast", "search_sop"]
+  },
+  {
+    "id": "BM-46",
+    "language": "Hindi",
+    "category": "Ticket",
+    "question": "पुणे गोदाम में कौन-कौन से टिकट Open स्थिति में हैं?",
+    "expectedFacts": ["TKT-203", "TKT-215"],
+    "expectedAnswer": "पुणे में TKT-203 (देरी से आया ट्रक) और TKT-215 (कोल्ड रूम दरवाजे की पट्टी) Open स्थिति में हैं।",
+    "expectedTools": ["get_tickets"]
+  },
+  {
+    "id": "BM-47",
+    "language": "Hindi",
+    "category": "Forecast",
+    "question": "चेन्नई में SKU-119 हैज़मैट स्पिल किट का स्टॉक कितना है?",
+    "expectedFacts": ["12", "7"],
+    "expectedAnswer": "चेन्नई में SKU-119 की 12 यूनिट्स उपलब्ध हैं (7 दिन की मांग 7 यूनिट्स)।",
+    "expectedTools": ["get_forecast"]
+  },
+  {
+    "id": "BM-48",
+    "language": "Hindi",
+    "category": "Ticket",
+    "question": "टिकट TKT-210 किस गोदाम से है और इसका असाइनी कौन है?",
+    "expectedFacts": ["Delhi", "Deepak Sharma"],
+    "expectedAnswer": "टिकट TKT-210 दिल्ली गोदाम से है और दीपक शर्मा (इनबाउंड) को असाइन किया गया है।",
+    "expectedTools": ["get_tickets"]
+  },
+  {
+    "id": "BM-49",
+    "language": "Hindi",
+    "category": "SOP",
+    "question": "दो गोदामों के बीच स्टॉक ट्रांसफर के लिए SOP-01 में न्यूनतम और अधिकतम सीमा क्या है?",
+    "expectedFacts": ["3", "10", "500"],
+    "expectedAnswer": "SOP-01 के अनुसार प्राप्तकर्ता के पास 3 दिन से कम कवर और भेजने वाले के पास 10 दिन से अधिक सरप्लस होना चाहिए; मैनेजर 500 यूनिट तक ट्रांसफर कर सकता है।",
+    "expectedTools": ["search_sop"]
+  },
+  {
+    "id": "BM-50",
+    "language": "Hindi",
+    "category": "Out-of-Scope",
+    "question": "कोलकाता गोदाम में आज कुल कितने कर्मचारी काम कर रहे हैं?",
+    "expectedFacts": ["Kolkata", "Chennai", "Delhi", "Pune"],
+    "expectedAnswer": "हमारे सिस्टम में कोलकाता गोदाम या लाइव कर्मचारी उपस्थिति का डेटा उपलब्ध नहीं है; केवल चेन्नई, दिल्ली और पुणे के पूर्वानुमान, SOP और टिकट उपलब्ध हैं।",
+    "expectedTools": []
+  }
+]

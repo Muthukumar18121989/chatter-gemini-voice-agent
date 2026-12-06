@@ -1,0 +1,114 @@
+[
+  {
+    "id": "SOP-01",
+    "title": "Inter-Warehouse Stock Transfer",
+    "category": "Inventory Replenishment",
+    "summary": "Move surplus stock between Chennai, Delhi, and Pune hubs when a receiving site drops below 3 days of cover and a donor hub holds more than 10 days of cover.",
+    "steps": [
+      "Verify receiving warehouse days of cover is under 3.0 days and donor hub retains at least 7 days of cover after transfer.",
+      "Standard transit times: Pune to Chennai 24 hours, Pune to Delhi 36 hours, Chennai to Delhi 48 hours.",
+      "Floor managers may execute transfers up to 500 units directly; transfers above 500 units require Regional Operations Lead approval.",
+      "Dispatch via scheduled linehaul shuttle and log transfer ID in ERP."
+    ],
+    "sla": "24-48 hours hub-to-hub",
+    "owner": "Inventory Control"
+  },
+  {
+    "id": "SOP-02",
+    "title": "Expedited Purchase Order & Emergency Reorder",
+    "category": "Procurement",
+    "summary": "Raise an expedited vendor purchase order when network-wide stock across all three warehouses falls below 4 days of cover or no donor hub has surplus.",
+    "steps": [
+      "Confirm no sister warehouse can cover the shortfall under SOP-01.",
+      "Floor managers may raise expedited POs up to 1,000 units (or 14 days of demand) per SKU.",
+      "Tag PO with priority air-freight flag for 48-hour vendor delivery SLA.",
+      "Notify inbound receiving dock to assign priority cross-dock slot."
+    ],
+    "sla": "48 hours expedited vendor delivery",
+    "owner": "Procurement & Inbound"
+  },
+  {
+    "id": "SOP-03",
+    "title": "Cold-Chain Temperature Breach Protocol",
+    "category": "Quality & Cold Chain",
+    "summary": "Mandatory containment and escalation when Cold Zone chambers exceed the 2°C to 8°C threshold for more than 20 consecutive minutes.",
+    "steps": [
+      "Immediately halt outbound picking from the affected Cold Zone bay.",
+      "Move exposed pallets to backup Cold Chamber B and quarantine suspect batches in Zone Q.",
+      "Log a P1 - Critical ITSM ticket referencing chamber sensor ID and peak temperature.",
+      "Notify Quality Assurance Lead within 15 minutes for batch stability inspection."
+    ],
+    "sla": "15 minutes containment & QA alert",
+    "owner": "Cold-Chain QA"
+  },
+  {
+    "id": "SOP-04",
+    "title": "Shift Overtime & Peak Labor Approval",
+    "category": "Workforce & Shift Ops",
+    "summary": "Guidelines for warehouse floor managers to authorize shift extensions during backlog spikes or equipment recovery.",
+    "steps": [
+      "Trigger conditions: inbound dock backlog exceeds 120 pallets or automated conveyor downtime exceeds 45 minutes.",
+      "Floor manager may pre-approve up to 2 hours of overtime per associate without HR escalation.",
+      "Extensions beyond 2 hours or exceeding 15 associates require Plant Director sign-off.",
+      "Record overtime reason code (BACKLOG-INB or EQP-RECOV) in shift roster."
+    ],
+    "sla": "Immediate floor manager sign-off up to 2h",
+    "owner": "Shift Operations"
+  },
+  {
+    "id": "SOP-05",
+    "title": "Conveyor & Automated Sorter Jam Escalation",
+    "category": "Equipment Maintenance",
+    "summary": "Safe clearing, LOTO compliance, and manual rerouting when main conveyor belts or diverters fault.",
+    "steps": [
+      "Press nearest E-Stop and perform Lockout/Tagout (LOTO) before clearing physical carton jams.",
+      "If fault persists beyond 15 minutes, create a P1 - Critical ITSM ticket for Millwright/Controls team.",
+      "Reroute outbound totes to Manual Sort Lane B to maintain dispatch cutoff.",
+      "Check spare drive belt stock (SKU-117) if motor belt slip is suspected."
+    ],
+    "sla": "15 minutes escalation to P1",
+    "owner": "Facilities Engineering"
+  },
+  {
+    "id": "SOP-06",
+    "title": "Handheld RF Scanner Failure & Replacement",
+    "category": "IT & Floor Hardware",
+    "summary": "Rapid device swap workflow when Zebra/Honeywell RF pick scanners lose Wi-Fi sync or battery power mid-shift.",
+    "steps": [
+      "Exchange faulty unit at Security Cage 2 for a pre-provisioned hot-spare scanner.",
+      "Attach a red repair tag with asset serial number and failure symptom.",
+      "Log a P2 - High or P3 - Medium ITSM ticket for IT Field Support.",
+      "Verify spare RF battery pack stock (SKU-109) at shift handover."
+    ],
+    "sla": "10 minutes hot-swap; 4 hours IT repair",
+    "owner": "IT Field Support"
+  },
+  {
+    "id": "SOP-07",
+    "title": "Late Inbound Truck & Dock Reassignment",
+    "category": "Yard & Dock Management",
+    "summary": "Handling carrier arrivals delayed more than 60 minutes past scheduled dock appointment.",
+    "steps": [
+      "When carrier ETA slips > 60 minutes, release original dock door to waiting on-time fleet.",
+      "Reassign late carrier to overflow Dock 11 or Dock 12.",
+      "Create a P2 - High ITSM/Yard ticket with carrier name, BOL number, and revised ETA.",
+      "Alert outbound staging if delayed load contains critical replenishment SKUs."
+    ],
+    "sla": "Reassign dock within 15 minutes of delay notice",
+    "owner": "Yard & Gate Control"
+  },
+  {
+    "id": "SOP-08",
+    "title": "Damaged Inbound Cargo & Quarantine",
+    "category": "Receiving & Claims",
+    "summary": "Receiving protocol for crushed pallets, moisture exposure, or torn packaging detected at unloading.",
+    "steps": [
+      "Do not scan damaged units into sellable WMS locations.",
+      "Capture 3 timestamped photos on receiving tablet and move pallet to Red Hold Bay.",
+      "Create a P2 - High ticket noting PO number, carrier, and damaged quantity.",
+      "Deduct damaged units from available-to-promise inventory until vendor claim closes."
+    ],
+    "sla": "Log claim & quarantine before truck departure",
+    "owner": "Inbound Quality"
+  }
+]
