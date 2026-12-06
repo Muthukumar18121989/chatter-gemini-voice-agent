@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowRight,
+  Check,
+  ChevronDown,
   Keyboard,
   Loader2,
   MicOff,
   RefreshCw,
   Send,
+  Trash2,
   X,
 } from 'lucide-react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import type {
   PendingAction,
   ReplyLanguage,
@@ -25,7 +30,7 @@ import {
 import { formatNormalizedLabel, normalizeTranscript } from '../utils/normalize';
 import { ConfirmationCard } from './ConfirmationCard';
 import { SourceChipList } from './SourceChipList';
-import { VoiceOrb, type VoiceState } from './VoiceOrb';
+import { VOICE_STATE_LABELS, VoiceOrb, type VoiceState } from './VoiceOrb';
 
 const HUBS: Warehouse[] = ['Chennai', 'Delhi', 'Pune'];
 
@@ -102,10 +107,12 @@ export function TalkScreen({
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
   const [isConfirmingAction, setIsConfirmingAction] = useState(false);
 
-  // Text input fallback
-  const [showTextBox, setShowTextBox] = useState(false);
+  // Docked composer & UI panel state
   const [textInput, setTextInput] = useState('');
   const [isSendingText, setIsSendingText] = useState(false);
+  const [isLangMenuOpen, setIsLangMenuOpen] = useState(false);
+  const [hasNewMessages, setHasNewMessages] = useState(false);
+  const langMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Refs for real-time audio, WebSocket callbacks & session lifecycle
   const voiceStateRef = useRef<VoiceState>('idle');
@@ -139,11 +146,29 @@ export function TalkScreen({
     replyLanguageRef.current = replyLanguage;
   }, [replyLanguage]);
 
+  useEffect(() => {
+    if (!isLangMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (langMenuRef.current && !langMenuRef.current.contains(e.target as Node)) {
+        setIsLangMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsLangMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isLangMenuOpen]);
+
   // VAD & Latency tracking refs
   const lastVoiceActiveAtRef = useRef(0);
   const speechEndedAtRef = useRef(0);
 
-  // Turn assembly refs
+  // Turn assembly & chat scroll refs
   const currentUserTurnIdRef = useRef<string | null>(null);
   const currentChatterTurnIdRef = useRef<string | null>(null);
   const pendingSourcesRef = useRef<SourceReference[]>([]);
@@ -151,15 +176,51 @@ export function TalkScreen({
   const activeClarificationSkuRef = useRef<string | null>(null);
   const activeClarificationQueryRef = useRef<string | null>(null);
   const turnFirstAudioRecordedRef = useRef(false);
-  const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  const messageListRef = useRef<HTMLDivElement | null>(null);
+  const isUserScrolledUpRef = useRef(false);
+  const composerInputRef = useRef<HTMLInputElement | null>(null);
 
   const setLiveState = useCallback((next: VoiceState) => {
     voiceStateRef.current = next;
     setVoiceState(next);
   }, []);
 
+  const handleTranscriptScroll = useCallback(() => {
+    const el = messageListRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const atBottom = distanceFromBottom <= 48;
+    isUserScrolledUpRef.current = !atBottom;
+    if (atBottom) {
+      setHasNewMessages(false);
+    }
+  }, []);
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    const el = messageListRef.current;
+    if (!el) return;
+    isUserScrolledUpRef.current = false;
+    setHasNewMessages(false);
+    el.scrollTo({ top: el.scrollHeight, behavior });
+  }, []);
+
   useEffect(() => {
-    transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    const el = messageListRef.current;
+    if (!el) return;
+    if (turns.length === 0 && !pendingAction) {
+      isUserScrolledUpRef.current = false;
+      setHasNewMessages(false);
+      return;
+    }
+    if (isUserScrolledUpRef.current) {
+      setHasNewMessages(true);
+      return;
+    }
+    const isStreamingAny = turns.some((t) => t.isStreaming);
+    el.scrollTo({
+      top: el.scrollHeight,
+      behavior: isStreamingAny ? 'auto' : 'smooth',
+    });
   }, [turns, pendingAction]);
 
   const stopPlayback = useCallback(() => {
@@ -988,6 +1049,8 @@ export function TalkScreen({
     const trimmed = promptText.trim();
     if (!trimmed) return;
     setError(null);
+    isUserScrolledUpRef.current = false;
+    setHasNewMessages(false);
     if (!isolated) {
       setTextInput('');
     }
@@ -1143,6 +1206,8 @@ export function TalkScreen({
   ) => {
     if (isSendingText) return;
     setError(null);
+    isUserScrolledUpRef.current = false;
+    setHasNewMessages(false);
     activeClarificationSkuRef.current = null;
     activeClarificationQueryRef.current = null;
     updateSelectedHub(hub);
@@ -1236,87 +1301,235 @@ export function TalkScreen({
     }
   };
 
+  const focusComposer = () => {
+    composerInputRef.current?.focus();
+  };
+
+  const handleClearTranscript = () => {
+    activeClarificationSkuRef.current = null;
+    activeClarificationQueryRef.current = null;
+    isUserScrolledUpRef.current = false;
+    setHasNewMessages(false);
+    setTurns([]);
+  };
+
+  const chatterLatencies = turns
+    .filter(
+      (t) =>
+        t.role === 'chatter' &&
+        typeof t.latencyMs === 'number' &&
+        Number.isFinite(t.latencyMs)
+    )
+    .map((t) => t.latencyMs as number);
+  const avgLatencyMs =
+    chatterLatencies.length > 0
+      ? Math.round(chatterLatencies.reduce((a, b) => a + b, 0) / chatterLatencies.length)
+      : null;
+
+  const isLiveActive = isSessionConnected || voiceState !== 'idle';
+  const consoleStateText = VOICE_STATE_LABELS[voiceState];
+
+  // Derive live Session Context Card metrics from the conversation
+  const sessionHubLabel =
+    selectedHub || [...turns].reverse().find((t) => t.hubUsed)?.hubUsed || '—';
+
+  const skuInFocus = (() => {
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      const t = turns[i];
+      if (t.hubPromptSku) return t.hubPromptSku;
+      if (t.sources && t.sources.length > 0) {
+        for (const src of t.sources) {
+          const m = `${src.id} ${src.label}`.match(/\bSKU-\d{3}\b/i);
+          if (m) return m[0].toUpperCase();
+        }
+      }
+      const normSkus = normalizeTranscript(t.text).skus;
+      if (normSkus.length > 0) return normSkus[normSkus.length - 1];
+    }
+    if (pendingAction && typeof pendingAction.params?.sku === 'string') {
+      return pendingAction.params.sku.toUpperCase();
+    }
+    return '—';
+  })();
+
+  const lastActionLabel = (() => {
+    if (!pendingAction) return '—';
+    const actionShort =
+      pendingAction.action === 'create_stock_transfer'
+        ? 'Transfer'
+        : pendingAction.action === 'raise_purchase_order'
+          ? 'PO'
+          : pendingAction.action === 'create_ticket'
+            ? 'Ticket'
+            : 'Ticket Upd';
+    if (pendingAction.status === 'confirmed') {
+      return pendingAction.resultId ? `${actionShort} · ${pendingAction.resultId}` : `${actionShort} · Done`;
+    }
+    if (pendingAction.status === 'cancelled') return `${actionShort} · Cancelled`;
+    if (pendingAction.status === 'failed') return `${actionShort} · Failed`;
+    return `${actionShort} · Pending`;
+  })();
+
+  const avgLatencyLabel = avgLatencyMs !== null ? `${avgLatencyMs} ms` : '—';
+
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-28 md:pb-12">
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Primary Stage: Centered Voice Orb + Confirmation Receipt + Chat Transcript */}
-        <div className="lg:col-span-8 space-y-5 min-w-0">
-          {/* Voice Orb Hero */}
-          <section className="glass-card p-5 sm:p-8 flex flex-col items-center">
-            <div className="flex items-center justify-between gap-2 w-full text-xs text-slate-400 mb-3">
-              <span className="truncate min-w-0">
-                Active Hub:{' '}
-                <span className="text-slate-200 font-medium">
-                  {selectedHub || 'None (Select or Speak)'}
-                </span>
-              </span>
-              <span className="font-mono text-[11px] text-slate-300 tabular-nums whitespace-nowrap shrink-0">
-                {isSessionConnected ? 'Push-to-Talk Ready' : 'Voice Standby'}
-              </span>
-            </div>
+    <div className="w-full max-w-7xl mx-auto h-full lg:h-[calc(100vh-4rem)] min-h-0 p-4 lg:p-6 flex flex-col lg:grid lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)] gap-4 lg:gap-6 overflow-hidden">
+      {/* LEFT PANEL (col 1-5): Enterprise Voice Console */}
+      <aside className="lg:col-span-5 glass-card relative z-30 shrink-0 lg:shrink lg:h-full min-h-0 flex flex-col overflow-visible lg:overflow-hidden shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.09)]">
+        {/* 1. Header Bar (56px desktop, exact match to chat header) */}
+        <header className="shrink-0 h-11 lg:h-14 px-4 sm:px-5 border-b border-white/[0.08] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h2 className="text-sm font-semibold tracking-tight text-slate-100 whitespace-nowrap">
+              Voice Console
+            </h2>
+            <span className="inline-flex items-center gap-1.5 text-xs text-slate-400 whitespace-nowrap">
+              <span
+                aria-hidden="true"
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  voiceState === 'listening'
+                    ? 'bg-[#34D399] animate-pulse shadow-[0_0_8px_rgba(52,211,153,0.75)]'
+                    : voiceState === 'speaking'
+                      ? 'bg-[#22D3EE] shadow-[0_0_8px_rgba(34,211,238,0.75)]'
+                      : voiceState === 'thinking' || voiceState === 'connecting'
+                        ? 'bg-[#7C5CFF] animate-pulse shadow-[0_0_8px_rgba(124,92,255,0.75)]'
+                        : isSessionConnected
+                          ? 'bg-[#34D399] shadow-[0_0_8px_rgba(52,211,153,0.6)]'
+                          : 'bg-slate-500'
+                }`}
+              />
+              <span>{consoleStateText}</span>
+            </span>
+          </div>
 
-            {/* Hub Pill Selector (Chennai | Delhi | Pune; none selected by default) */}
-            <div
-              role="group"
-              aria-label="Active Hub"
-              className="mb-2.5 max-w-full p-1 rounded-full bg-white/[0.03] border border-white/[0.08] flex flex-wrap justify-center items-center gap-1"
+          {/* Reply Language Dropdown Pill */}
+          <div ref={langMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              aria-haspopup="listbox"
+              aria-expanded={isLangMenuOpen}
+              onClick={() => setIsLangMenuOpen((prev) => !prev)}
+              className="min-h-[34px] px-3 py-1 rounded-full bg-white/[0.04] border border-white/[0.09] hover:bg-white/[0.08] text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 transition-colors duration-150 ease-out whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE]"
             >
-              {HUBS.map((hub) => {
-                const isSelected = selectedHub === hub;
-                return (
-                  <button
-                    key={hub}
-                    type="button"
-                    aria-pressed={isSelected}
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      updateSelectedHub(isSelected ? null : hub);
-                    }}
-                    className={`min-h-[34px] px-3.5 py-1 rounded-full text-[11px] font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                      isSelected
-                        ? 'accent-gradient-bg text-[#07080C] font-semibold shadow-[0_4px_14px_-4px_rgba(34,211,238,0.45)]'
-                        : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
-                    }`}
-                  >
-                    {hub}
-                  </button>
-                );
-              })}
-            </div>
+              <span>{replyLanguage}</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
+                  isLangMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
 
-            {/* Live Reply Language Pill Toggle */}
-            <div
-              role="group"
-              aria-label="Reply Language"
-              className="mb-3 max-w-full p-1 rounded-2xl sm:rounded-full bg-white/[0.03] border border-white/[0.08] flex flex-wrap justify-center items-center gap-1"
-            >
-              {REPLY_LANGUAGES.map((lang) => {
-                const isSelected = replyLanguage === lang;
-                return (
-                  <button
-                    key={lang}
-                    type="button"
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onReplyLanguageChange(lang);
-                      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                        wsRef.current.send(
-                          JSON.stringify({ type: 'set_reply_language', replyLanguage: lang })
-                        );
-                      }
-                    }}
-                    className={`min-h-[34px] px-3 py-1 rounded-full text-[11px] font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
-                      isSelected
-                        ? 'accent-gradient-bg text-[#07080C] font-semibold shadow-[0_4px_14px_-4px_rgba(34,211,238,0.45)]'
-                        : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
-                    }`}
-                  >
-                    {lang}
-                  </button>
-                );
-              })}
-            </div>
+            <AnimatePresence>
+              {isLangMenuOpen && (
+                <motion.div
+                  role="listbox"
+                  aria-label="Reply Language"
+                  initial={{ opacity: 0, y: 4, scale: 0.97 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 4, scale: 0.97 }}
+                  transition={{ duration: 0.15, ease: 'easeOut' }}
+                  className="absolute right-0 mt-1.5 z-50 min-w-[136px] p-1 rounded-[12px] bg-[#0B0D15]/95 backdrop-blur-2xl border border-white/[0.1] shadow-[0_16px_40px_-10px_rgba(0,0,0,0.8),inset_0_1px_0_rgba(255,255,255,0.08)]"
+                >
+                  {REPLY_LANGUAGES.map((lang) => {
+                    const isSelected = replyLanguage === lang;
+                    return (
+                      <button
+                        key={lang}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          onReplyLanguageChange(lang);
+                          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                            wsRef.current.send(
+                              JSON.stringify({ type: 'set_reply_language', replyLanguage: lang })
+                            );
+                          }
+                          setIsLangMenuOpen(false);
+                        }}
+                        className={`w-full min-h-[34px] px-2.5 py-1.5 rounded-[8px] text-left text-xs flex items-center justify-between gap-2 transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] ${
+                          isSelected
+                            ? 'bg-white/[0.08] text-slate-50 font-medium'
+                            : 'text-slate-300 hover:bg-white/[0.05] hover:text-white'
+                        }`}
+                      >
+                        <span>{lang}</span>
+                        {isSelected && <Check className="w-3.5 h-3.5 text-[#22D3EE]" />}
+                      </button>
+                    );
+                  })}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+        </header>
 
+        {/* 2. Context Strip (16px padding, "Active hub" + full-width segmented control) */}
+        <div className="shrink-0 px-3.5 py-2 lg:p-4 border-b border-white/[0.06] bg-white/[0.015]">
+          <div className="flex items-center justify-between mb-1 lg:mb-2">
+            <span className="text-[11px] font-medium text-slate-400">Active hub</span>
+            {!selectedHub && (
+              <span className="text-[11px] text-slate-500">Select or speak a hub</span>
+            )}
+          </div>
+          <div
+            role="group"
+            aria-label="Active hub"
+            className="w-full grid grid-cols-3 gap-1 p-1 rounded-full bg-[#07080C]/60 border border-white/[0.08]"
+          >
+            {HUBS.map((hub) => {
+              const isSelected = selectedHub === hub;
+              return (
+                <button
+                  key={hub}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    updateSelectedHub(isSelected ? null : hub);
+                  }}
+                  className={`relative min-h-[30px] lg:min-h-[34px] px-2 py-1 rounded-full text-xs font-medium transition-colors duration-150 ease-out whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] ${
+                    isSelected ? 'text-[#07080C] font-semibold' : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {isSelected && (
+                    <motion.span
+                      layoutId="active-hub-pill"
+                      transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                      className="absolute inset-0 rounded-full accent-gradient-bg shadow-[0_4px_14px_-4px_rgba(34,211,238,0.45)]"
+                    />
+                  )}
+                  <span className="relative z-10">{hub}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* 3. Stage (flex-1, 16px gaps, subtle radial spotlight + faint dotted grid, 168px orb + waveform + 2x2 session context card) */}
+        <div className="relative flex-1 min-h-0 px-4 py-2 lg:px-5 lg:py-4 flex flex-col items-center justify-between gap-2 lg:gap-4 overflow-hidden">
+          {/* Faint dotted grid background */}
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              backgroundImage: 'radial-gradient(rgba(255,255,255,0.085) 1px, transparent 1px)',
+              backgroundSize: '20px 20px',
+              maskImage: 'radial-gradient(circle at 50% 42%, black 25%, transparent 82%)',
+              WebkitMaskImage: 'radial-gradient(circle at 50% 42%, black 25%, transparent 82%)',
+            }}
+          />
+          {/* Subtle radial spotlight behind the orb */}
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              background:
+                'radial-gradient(circle at 50% 40%, rgba(124,92,255,0.14) 0%, rgba(34,211,238,0.07) 36%, transparent 70%)',
+            }}
+          />
+
+          <div className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center w-full">
             <VoiceOrb
               voiceState={voiceState}
               micLevel={micLevel}
@@ -1325,209 +1538,287 @@ export function TalkScreen({
               onPressEnd={handlePttEnd}
               buttonRef={orbButtonRef}
             />
+          </div>
 
-            {/* Secondary Controls Row */}
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-              {(isSessionConnected || voiceState !== 'idle') && (
-                <button
-                  type="button"
-                  onClick={() => stopSession(true)}
-                  className="min-h-[44px] px-4 py-2 rounded-xl bg-[#F87171]/10 border border-[#F87171]/35 text-[#F87171] text-xs font-semibold inline-flex items-center gap-2 hover:bg-[#F87171]/20 transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  <MicOff className="w-4 h-4" />
-                  <span>End Session</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setShowTextBox((v) => !v)}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-white/[0.04] border border-white/[0.09] text-slate-200 text-xs font-medium inline-flex items-center gap-2 hover:bg-white/[0.08] hover:border-white/[0.16] transition-colors whitespace-nowrap cursor-pointer"
+          {/* 4. Session Context Card (inside stage bottom, glass inset, 2x2 grid, mono values) */}
+          <div className="relative z-10 hidden lg:grid grid-cols-2 w-full rounded-[14px] bg-[#07080C]/55 border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] overflow-hidden shrink-0">
+            <div className="px-3 py-2 border-b border-r border-white/[0.06] flex items-center justify-between gap-2 min-w-0">
+              <span className="text-[11px] text-slate-400 shrink-0">Hub</span>
+              <span
+                className={`font-mono text-xs tabular-nums truncate ${
+                  sessionHubLabel === '—' ? 'text-slate-500' : 'text-[#22D3EE]'
+                }`}
               >
-                <Keyboard className="w-4 h-4 text-[#22D3EE]" />
-                <span>{showTextBox ? 'Hide Keyboard' : 'Type Fallback'}</span>
-              </button>
+                {sessionHubLabel}
+              </span>
             </div>
-
-            {showTextBox && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void sendTextCommand(textInput);
-                }}
-                className="mt-4 w-full flex items-center gap-2"
+            <div className="px-3 py-2 border-b border-white/[0.06] flex items-center justify-between gap-2 min-w-0">
+              <span className="text-[11px] text-slate-400 shrink-0">SKU in focus</span>
+              <span
+                className={`font-mono text-xs tabular-nums truncate ${
+                  skuInFocus === '—' ? 'text-slate-500' : 'text-slate-100'
+                }`}
               >
-                <input
-                  type="text"
-                  value={textInput}
-                  onChange={(e) => setTextInput(e.target.value)}
-                  placeholder="Ask in English, Tamil, Hindi, Tanglish, or Hinglish..."
-                  className="min-w-0 flex-1 min-h-[48px] px-4 rounded-xl bg-[#07080C]/80 border border-white/[0.12] text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#22D3EE]/70 transition-colors"
-                />
-                <button
-                  type="submit"
-                  disabled={isSendingText || !textInput.trim()}
-                  aria-label="Send message"
-                  className="min-h-[48px] min-w-[48px] px-4 rounded-xl accent-gradient-bg text-[#07080C] font-semibold text-sm inline-flex items-center justify-center gap-1.5 hover:brightness-110 disabled:opacity-45 transition-all shrink-0 cursor-pointer"
-                >
-                  {isSendingText ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Send className="w-4 h-4" />
-                  )}
-                </button>
-              </form>
-            )}
-          </section>
-
-          {statusNotice && (
-            <motion.div
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.2, ease: 'easeOut' }}
-              className="rounded-2xl bg-[#FBBF24]/10 border border-[#FBBF24]/35 p-4 flex items-center gap-3 text-sm text-[#FDE68A]"
-            >
-              <RefreshCw className="w-4 h-4 text-[#FBBF24] animate-spin shrink-0" />
-              <div className="flex-1 text-xs sm:text-sm">{statusNotice}</div>
-            </motion.div>
-          )}
-
-          {error && (
-            <motion.div
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.2, ease: 'easeOut' }}
-              className="rounded-2xl bg-[#F87171]/10 border border-[#F87171]/35 p-4 flex items-start gap-3 text-sm text-[#FCA5A5]"
-            >
-              <AlertTriangle className="w-5 h-5 text-[#F87171] shrink-0 mt-0.5" />
-              <div className="flex-1 text-xs sm:text-sm">{error}</div>
-              <button
-                type="button"
-                onClick={() => setError(null)}
-                aria-label="Dismiss error"
-                className="p-1 rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.08] transition-colors shrink-0 cursor-pointer"
+                {skuInFocus}
+              </span>
+            </div>
+            <div className="px-3 py-2 border-r border-white/[0.06] flex items-center justify-between gap-2 min-w-0">
+              <span className="text-[11px] text-slate-400 shrink-0">Last action</span>
+              <span
+                className={`font-mono text-xs tabular-nums truncate ${
+                  lastActionLabel === '—' ? 'text-slate-500' : 'text-slate-100'
+                }`}
               >
-                <X className="w-4 h-4" />
-              </button>
-            </motion.div>
-          )}
+                {lastActionLabel}
+              </span>
+            </div>
+            <div className="px-3 py-2 flex items-center justify-between gap-2 min-w-0">
+              <span className="text-[11px] text-slate-400 shrink-0">Avg latency</span>
+              <span
+                className={`font-mono text-xs tabular-nums truncate ${
+                  avgLatencyMs === null
+                    ? 'text-slate-500'
+                    : avgLatencyMs > 5000
+                      ? 'text-[#F87171]'
+                      : avgLatencyMs > 2000
+                        ? 'text-[#FBBF24]'
+                        : 'text-[#34D399]'
+                }`}
+              >
+                {avgLatencyLabel}
+              </span>
+            </div>
+          </div>
+        </div>
 
-          {/* Action Confirmation Receipt Card */}
-          {pendingAction && (
-            <ConfirmationCard
-              action={pendingAction}
-              isSubmitting={isConfirmingAction}
-              onConfirm={(id) => handleActionDecision(id, 'confirm')}
-              onCancel={(id) => handleActionDecision(id, 'cancel')}
+        {/* 5. Control Dock (Footer, left Type ghost button + right End session red ghost button, single-line Data Scope bottom-left) */}
+        <footer className="shrink-0 px-4 sm:px-5 py-2 lg:py-3 border-t border-white/[0.08] bg-white/[0.015] flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-3">
+            {/* Left: "Type" ghost button */}
+            <button
+              type="button"
+              onClick={focusComposer}
+              className="min-h-[34px] lg:min-h-[36px] px-3.5 py-1.5 rounded-full bg-white/[0.04] border border-white/[0.1] hover:bg-white/[0.09] hover:border-white/[0.2] active:scale-[0.98] text-xs font-medium text-slate-200 hover:text-white inline-flex items-center gap-2 transition-all duration-150 ease-out whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE]"
+            >
+              <Keyboard className="w-3.5 h-3.5 text-[#22D3EE] shrink-0" />
+              <span>Type</span>
+            </button>
+
+            {/* Right: "End session" red ghost button, disabled when idle */}
+            <button
+              type="button"
+              disabled={!isLiveActive}
+              onClick={() => stopSession(true)}
+              className="min-h-[34px] lg:min-h-[36px] px-3.5 py-1.5 rounded-full bg-[#F87171]/10 border border-[#F87171]/30 hover:bg-[#F87171]/20 active:scale-[0.98] text-xs font-medium text-[#F87171] disabled:opacity-35 disabled:hover:bg-[#F87171]/10 disabled:cursor-not-allowed inline-flex items-center gap-2 transition-all duration-150 ease-out whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F87171]"
+            >
+              <MicOff className="w-3.5 h-3.5 shrink-0" />
+              <span>End session</span>
+            </button>
+          </div>
+
+          {/* Bottom-left single-line muted Data Scope */}
+          <p className="hidden sm:block text-[10.5px] leading-tight text-slate-500 text-left tabular-nums whitespace-nowrap truncate">
+            20 SKUs · 3 hubs · 8 SOPs · 15 tickets
+          </p>
+        </footer>
+      </aside>
+
+      {/* RIGHT PANEL (col 6-12): Conversation Glass Panel */}
+      <section className="lg:col-span-7 glass-card flex-1 min-h-0 lg:h-full flex flex-col overflow-hidden shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.09)]">
+        {/* Chat Header matching left header exactly (56px desktop, same padding & divider) */}
+        <header className="shrink-0 h-11 lg:h-14 px-4 sm:px-5 border-b border-white/[0.08] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              aria-hidden="true"
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                voiceState === 'listening'
+                  ? 'bg-[#34D399] animate-pulse shadow-[0_0_8px_rgba(52,211,153,0.75)]'
+                  : voiceState === 'speaking'
+                    ? 'bg-[#22D3EE] shadow-[0_0_8px_rgba(34,211,238,0.75)]'
+                    : voiceState === 'thinking' || voiceState === 'connecting'
+                      ? 'bg-[#7C5CFF] animate-pulse shadow-[0_0_8px_rgba(124,92,255,0.75)]'
+                      : isSessionConnected
+                        ? 'bg-[#34D399] shadow-[0_0_8px_rgba(52,211,153,0.65)]'
+                        : 'bg-slate-500'
+              }`}
             />
-          )}
+            <h2 className="text-sm font-semibold tracking-tight text-slate-100 truncate">
+              Conversation
+            </h2>
 
-          {/* Live Transcript Chat Bubbles */}
-          <section className="glass-card p-5 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold tracking-tight text-slate-100">
-                Live Transcript
-              </h2>
-              {turns.length > 0 && (
+            <span
+              className={`px-2 py-0.5 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                selectedHub
+                  ? 'bg-[#22D3EE]/12 text-[#22D3EE]'
+                  : 'bg-white/[0.05] text-slate-400'
+              }`}
+            >
+              {selectedHub || 'All hubs unset'}
+            </span>
+
+            <span className="hidden sm:inline font-mono text-[11px] text-slate-400 tabular-nums whitespace-nowrap shrink-0">
+              {avgLatencyMs !== null ? `avg ${avgLatencyMs} ms` : 'avg —'}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            disabled={turns.length === 0 && !pendingAction}
+            onClick={handleClearTranscript}
+            aria-label="Clear conversation"
+            title="Clear conversation"
+            className="w-9 h-9 rounded-[12px] text-slate-400 hover:text-slate-100 hover:bg-white/[0.06] disabled:opacity-35 disabled:hover:bg-transparent disabled:cursor-default flex items-center justify-center transition-colors duration-150 ease-out cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE]"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </header>
+
+        {/* Connection / Mic Error Banners */}
+        {(statusNotice || error) && (
+          <div className="shrink-0 px-4 sm:px-5 pt-3 space-y-2">
+            {statusNotice && (
+              <motion.div
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.16, ease: 'easeOut' }}
+                className="rounded-[12px] bg-[#FBBF24]/10 border border-[#FBBF24]/30 px-3.5 py-2.5 flex items-center gap-2.5 text-xs text-[#FDE68A]"
+              >
+                <RefreshCw className="w-4 h-4 text-[#FBBF24] animate-spin shrink-0" />
+                <div className="flex-1">{statusNotice}</div>
+              </motion.div>
+            )}
+
+            {error && (
+              <motion.div
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.16, ease: 'easeOut' }}
+                className="rounded-[12px] bg-[#F87171]/10 border border-[#F87171]/30 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-[#FCA5A5]"
+              >
+                <AlertTriangle className="w-4 h-4 text-[#F87171] shrink-0 mt-0.5" />
+                <div className="flex-1">{error}</div>
                 <button
                   type="button"
-                  onClick={() => {
-                    activeClarificationSkuRef.current = null;
-                    activeClarificationQueryRef.current = null;
-                    setTurns([]);
-                  }}
-                  className="min-h-[36px] px-2.5 text-xs text-slate-400 hover:text-slate-100 transition-colors cursor-pointer"
+                  onClick={() => setError(null)}
+                  aria-label="Dismiss error"
+                  className="p-1 rounded-lg text-slate-300 hover:text-white hover:bg-white/[0.08] transition-colors shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE]"
                 >
-                  Clear
+                  <X className="w-3.5 h-3.5" />
                 </button>
-              )}
-            </div>
+              </motion.div>
+            )}
+          </div>
+        )}
 
-            {turns.length === 0 ? (
-              <div className="py-10 text-center space-y-2">
-                <p className="text-sm text-slate-200">
-                  Hold the orb or Spacebar to speak in Tamil, Hindi, English, Tanglish, or Hinglish.
-                </p>
-                <p className="text-xs text-slate-400">
-                  Grounded replies cite warehouse Forecasts, SOPs, or ITSM Tickets.
-                </p>
+        {/* Scrollable Message List (thin 4px hover scrollbar) + Floating "↓ New messages" Pill */}
+        <div className="relative flex-1 min-h-0 flex flex-col">
+          <div
+            ref={messageListRef}
+            onScroll={handleTranscriptScroll}
+            className="chat-scrollbar flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-4"
+          >
+            {turns.length === 0 && !pendingAction ? (
+              <div className="min-h-full flex flex-col justify-center w-full max-w-[480px] mx-auto text-left space-y-5 py-4">
+                <div className="space-y-2">
+                  {/* Small Orb Icon */}
+                  <div
+                    aria-hidden="true"
+                    className="w-10 h-10 rounded-full flex items-center justify-center relative"
+                    style={{
+                      background:
+                        'radial-gradient(circle at 30% 28%, rgba(255,255,255,0.36) 0%, rgba(124,92,255,0.85) 42%, rgba(34,211,238,0.7) 80%, rgba(10,12,22,0.95) 100%)',
+                      boxShadow:
+                        '0 8px 24px -6px rgba(124,92,255,0.55), inset 0 1px 4px rgba(255,255,255,0.45)',
+                    }}
+                  >
+                    <span className="w-3.5 h-3.5 rounded-full bg-[#07080C]/45 border border-white/25" />
+                  </div>
+                  <h3 className="text-base font-semibold tracking-tight text-slate-100">
+                    Ask anything about your hubs
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Speak or type in Tamil, Hindi, English, Tanglish, or Hinglish.
+                  </p>
+                </div>
+
+                {/* Left-Aligned Suggestion List (max-w 480px) with small arrow icon on hover */}
+                <div className="w-full space-y-2 text-left">
+                  {SAMPLE_PROMPTS.map((item, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      disabled={isSendingText}
+                      onClick={() => sendTextCommand(item.text, true)}
+                      className="group w-full min-h-[48px] rounded-[12px] bg-white/[0.03] border border-white/[0.08] hover:-translate-y-0.5 hover:bg-white/[0.06] hover:border-white/[0.16] px-3.5 py-2.5 transition-all duration-150 ease-out disabled:opacity-50 cursor-pointer flex items-center justify-between gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE]"
+                    >
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <span className="mt-0.5 px-2 py-0.5 rounded-full bg-white/[0.06] text-[10px] font-medium text-[#22D3EE] shrink-0">
+                          {item.lang}
+                        </span>
+                        <span className="text-xs text-slate-200 leading-relaxed">{item.text}</span>
+                      </div>
+                      <ArrowRight
+                        aria-hidden="true"
+                        className="w-4 h-4 text-[#22D3EE] shrink-0 opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150 ease-out"
+                      />
+                    </button>
+                  ))}
+                </div>
               </div>
             ) : (
-              <div className="space-y-4">
-                {turns.map((turn) => {
+              <div className="flex flex-col">
+                {turns.map((turn, idx) => {
                   const isUser = turn.role === 'user';
+                  const prevTurn = idx > 0 ? turns[idx - 1] : undefined;
+                  const isGroupedWithPrev = Boolean(prevTurn && prevTurn.role === turn.role);
+
                   return (
                     <motion.div
                       key={turn.id}
                       initial={{ opacity: 0, y: 8 }}
                       animate={{ opacity: 1, y: 0 }}
-                      transition={{ duration: 0.2, ease: 'easeOut' }}
+                      transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
                       className={`flex items-end gap-2.5 ${
                         isUser ? 'justify-end' : 'justify-start'
-                      }`}
+                      } ${idx === 0 ? '' : isGroupedWithPrev ? 'mt-1' : 'mt-3'}`}
                     >
-                      {!isUser && (
-                        <div
-                          aria-hidden="true"
-                          className="w-7 h-7 rounded-full accent-gradient-bg p-[1px] shrink-0 mb-0.5 shadow-[0_0_12px_rgba(124,92,255,0.45)]"
-                        >
-                          <div className="w-full h-full rounded-full bg-[#0A0C14]/70 flex items-center justify-center">
-                            <span className="w-2 h-2 rounded-full accent-gradient-bg" />
-                          </div>
-                        </div>
-                      )}
+                      {!isUser &&
+                        (isGroupedWithPrev ? (
+                          <div aria-hidden="true" className="w-6 shrink-0" />
+                        ) : (
+                          <div
+                            aria-hidden="true"
+                            className="w-6 h-6 rounded-full shrink-0 mb-0.5"
+                            style={{
+                              background:
+                                'radial-gradient(circle at 30% 28%, rgba(255,255,255,0.4) 0%, rgba(124,92,255,0.9) 42%, rgba(34,211,238,0.75) 82%, rgba(10,12,22,0.95) 100%)',
+                              boxShadow: '0 4px 12px -2px rgba(124,92,255,0.55)',
+                            }}
+                          />
+                        ))}
 
                       <div
-                        className={`max-w-[88%] sm:max-w-[80%] flex flex-col ${
+                        className={`max-w-[75%] flex flex-col ${
                           isUser ? 'items-end' : 'items-start'
                         }`}
                       >
                         <div
-                          className={`w-full px-4 py-3.5 border ${
+                          className={`w-full px-3.5 py-2.5 border ${
                             isUser
-                              ? 'rounded-[20px] rounded-br-md bg-white/[0.06] border-white/[0.11]'
-                              : 'rounded-[20px] rounded-bl-md bg-white/[0.03] border-white/[0.08]'
+                              ? `bg-gradient-to-br from-[#7C5CFF]/24 to-[#22D3EE]/16 border-[#7C5CFF]/30 text-slate-50 rounded-[16px] ${
+                                  isGroupedWithPrev ? 'rounded-tr-[6px] rounded-br-[6px]' : 'rounded-br-[4px]'
+                                }`
+                              : `bg-white/[0.04] border-white/[0.08] text-slate-100 rounded-[16px] ${
+                                  isGroupedWithPrev ? 'rounded-tl-[6px] rounded-bl-[6px]' : 'rounded-bl-[4px]'
+                                }`
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-3 text-[11px] mb-1.5">
-                            <div className="flex flex-wrap items-center gap-2 min-w-0">
-                              <span
-                                className={`font-semibold ${
-                                  isUser ? 'text-slate-200' : 'accent-gradient-text'
-                                }`}
-                              >
-                                {isUser ? 'Manager' : 'Chatter'}
-                              </span>
-                              <span className="text-slate-500 font-mono tabular-nums">
-                                {turn.timestamp}
-                              </span>
-                              {!isUser && turn.hubUsed && (
-                                <span className="px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/[0.1] font-mono text-[10px] font-medium text-[#22D3EE]">
-                                  Hub: {turn.hubUsed}
-                                </span>
-                              )}
-                            </div>
-
-                            {!isUser && turn.latencyMs !== undefined && (
-                              <span
-                                className={`font-mono text-[11px] font-medium tabular-nums shrink-0 ${
-                                  turn.latencyMs > 5000
-                                    ? 'text-[#F87171]'
-                                    : turn.latencyMs > 2000
-                                      ? 'text-[#FBBF24]'
-                                      : 'text-[#34D399]'
-                                }`}
-                              >
-                                {turn.latencyMs} ms
-                              </span>
-                            )}
-                          </div>
-
-                          <p className="text-[15px] leading-relaxed text-slate-100 whitespace-pre-wrap">
+                          <p className="text-[14px] leading-relaxed whitespace-pre-wrap">
                             {turn.text || (turn.isStreaming ? '...' : '')}
                           </p>
 
                           {!isUser && turn.hubChoices && turn.hubChoices.length > 0 && (
-                            <div className="mt-3 pt-2.5 border-t border-white/[0.08] flex flex-wrap gap-2">
+                            <div className="mt-2.5 pt-2 border-t border-white/[0.08] flex flex-wrap gap-1.5">
                               {turn.hubChoices.map((hub) => (
                                 <button
                                   key={hub}
@@ -1541,7 +1832,7 @@ export function TalkScreen({
                                       turn.hubPromptQuery
                                     )
                                   }
-                                  className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-white/[0.05] border border-white/[0.14] hover:border-[#22D3EE]/60 hover:bg-[#22D3EE]/10 text-xs font-medium text-slate-100 transition-all disabled:opacity-45 disabled:cursor-default cursor-pointer"
+                                  className="min-h-[32px] px-3 py-1 rounded-[12px] bg-white/[0.05] border border-white/[0.14] hover:border-[#22D3EE]/60 hover:bg-[#22D3EE]/12 text-xs font-medium text-slate-100 transition-all duration-150 ease-out disabled:opacity-45 disabled:cursor-default cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE]"
                                 >
                                   {hub}
                                 </button>
@@ -1552,85 +1843,119 @@ export function TalkScreen({
                           {!isUser && turn.sources && turn.sources.length > 0 && (
                             <SourceChipList sources={turn.sources} />
                           )}
+
+                          {!isUser && (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-400 tabular-nums">
+                              <span>{turn.timestamp}</span>
+                              {turn.latencyMs !== undefined && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span
+                                    className={
+                                      turn.latencyMs > 5000
+                                        ? 'text-[#F87171]'
+                                        : turn.latencyMs > 2000
+                                          ? 'text-[#FBBF24]'
+                                          : 'text-[#34D399]'
+                                    }
+                                  >
+                                    {turn.latencyMs} ms
+                                  </span>
+                                </>
+                              )}
+                              {turn.hubUsed && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="text-[#22D3EE]">Hub: {turn.hubUsed}</span>
+                                </>
+                              )}
+                            </div>
+                          )}
                         </div>
 
-                        {isUser && turn.normalizedLabel && (
-                          <div className="mt-1 px-1.5 font-mono text-[11px] text-slate-400">
-                            {turn.normalizedLabel}
+                        {isUser && (
+                          <div className="mt-1 px-1 flex flex-wrap items-center justify-end gap-2 font-mono text-[11px] text-slate-400 tabular-nums">
+                            {turn.normalizedLabel && <span>{turn.normalizedLabel}</span>}
+                            {(!isGroupedWithPrev || turn.normalizedLabel) && (
+                              <span>{turn.timestamp}</span>
+                            )}
                           </div>
                         )}
                       </div>
                     </motion.div>
                   );
                 })}
-                <div ref={transcriptEndRef} />
+
+                {/* Inline Action Confirmation Card inside chat */}
+                {pendingAction && (
+                  <div className="mt-3 max-w-[92%] sm:max-w-[75%]">
+                    <ConfirmationCard
+                      action={pendingAction}
+                      isSubmitting={isConfirmingAction}
+                      onConfirm={(id) => handleActionDecision(id, 'confirm')}
+                      onCancel={(id) => handleActionDecision(id, 'cancel')}
+                    />
+                  </div>
+                )}
               </div>
             )}
-          </section>
+          </div>
+
+          <AnimatePresence>
+            {hasNewMessages && (
+              <motion.button
+                type="button"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 8 }}
+                transition={{ duration: 0.16, ease: 'easeOut' }}
+                onClick={() => scrollToBottom('smooth')}
+                className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 min-h-[34px] px-3.5 py-1.5 rounded-full accent-gradient-bg text-[#07080C] text-xs font-semibold inline-flex items-center gap-1.5 shadow-[0_8px_24px_-4px_rgba(34,211,238,0.5)] hover:brightness-110 transition-all whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE]"
+              >
+                <ArrowDown className="w-3.5 h-3.5" />
+                <span>New messages</span>
+              </motion.button>
+            )}
+          </AnimatePresence>
         </div>
 
-        {/* Right Rail: Quick Commands + Data Scope */}
-        <aside className="lg:col-span-4 space-y-5">
-          <div className="glass-card p-5 space-y-3.5">
-            <div>
-              <h2 className="text-sm font-semibold tracking-tight text-slate-100">
-                Quick Commands
-              </h2>
-              <p className="mt-1 text-xs text-slate-400 leading-relaxed">
-                Tap a prompt to test grounded lookups and confirmed actions immediately.
-              </p>
-            </div>
-            <div className="space-y-2.5 pt-1">
-              {SAMPLE_PROMPTS.map((item, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  disabled={isSendingText}
-                  onClick={() => sendTextCommand(item.text, true)}
-                  className="w-full min-h-[48px] text-left rounded-2xl bg-white/[0.03] border border-white/[0.08] hover:bg-white/[0.06] hover:border-white/[0.18] hover:-translate-y-0.5 p-3.5 transition-all duration-200 ease-out disabled:opacity-50 cursor-pointer"
-                >
-                  <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/[0.09] text-[11px] font-medium text-cyan-300 mb-2">
-                    {item.lang}
-                  </span>
-                  <div className="text-xs text-slate-200 leading-relaxed">{item.text}</div>
-                </button>
-              ))}
-            </div>
-          </div>
+        {/* Sticky Bottom Pill Composer (52px tall, text input + send only) */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void sendTextCommand(textInput);
+          }}
+          className="sticky bottom-0 shrink-0 px-4 sm:px-5 pb-3.5 pt-2"
+        >
+          <div className="h-[52px] rounded-full bg-[#07080C]/75 border border-white/[0.1] focus-within:border-[#22D3EE]/60 pl-4 pr-2 flex items-center gap-2 transition-colors duration-150 ease-out">
+            <input
+              ref={composerInputRef}
+              type="text"
+              value={textInput}
+              onChange={(e) => setTextInput(e.target.value)}
+              placeholder="Message Chatter in Tamil, Hindi, English, Tanglish, or Hinglish..."
+              className="min-w-0 flex-1 bg-transparent text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
+            />
 
-          <div className="glass-card p-5 space-y-3 text-xs text-slate-300">
-            <h2 className="text-sm font-semibold tracking-tight text-slate-100">
-              Data Scope
-            </h2>
-            <div className="divide-y divide-white/[0.07]">
-              <div className="flex items-center justify-between py-2.5 first:pt-1">
-                <span className="text-slate-400">Demand Forecasts</span>
-                <span className="font-mono font-medium text-slate-100 tabular-nums">
-                  20 SKUs × 3 Hubs
-                </span>
-              </div>
-              <div className="flex items-center justify-between py-2.5">
-                <span className="text-slate-400">Warehouse Hubs</span>
-                <span className="font-mono font-medium text-slate-100">
-                  Chennai · Delhi · Pune
-                </span>
-              </div>
-              <div className="flex items-center justify-between py-2.5">
-                <span className="text-slate-400">Operating SOPs</span>
-                <span className="font-mono font-medium text-slate-100 tabular-nums">
-                  SOP-01 to SOP-08
-                </span>
-              </div>
-              <div className="flex items-center justify-between py-2.5 last:pb-0">
-                <span className="text-slate-400">ITSM Tickets</span>
-                <span className="font-mono font-medium text-slate-100 tabular-nums">
-                  15+ Live Records
-                </span>
-              </div>
-            </div>
+            <button
+              type="submit"
+              disabled={isSendingText || !textInput.trim()}
+              aria-label="Send message"
+              className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-all duration-150 ease-out cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] ${
+                textInput.trim() && !isSendingText
+                  ? 'accent-gradient-bg text-[#07080C] shadow-[0_4px_14px_-2px_rgba(34,211,238,0.45)] hover:brightness-110'
+                  : 'bg-white/[0.06] text-slate-500 disabled:cursor-default'
+              }`}
+            >
+              {isSendingText ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Send className="w-4 h-4" />
+              )}
+            </button>
           </div>
-        </aside>
-      </div>
+        </form>
+      </section>
     </div>
   );
 }

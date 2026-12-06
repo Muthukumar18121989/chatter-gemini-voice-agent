@@ -96,7 +96,11 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="chatter-canvas min-h-screen text-slate-100 flex flex-col overflow-x-hidden">
+      <div
+        className={`chatter-canvas text-slate-100 flex flex-col overflow-x-hidden ${
+          activeTab === 'talk' ? 'h-dvh overflow-hidden' : 'min-h-screen'
+        }`}
+      >
         {/* Ambient radial glows + faint noise layer */}
         <div
           aria-hidden="true"
@@ -108,8 +112,8 @@ export default function App() {
         />
 
         {/* Glass Top Nav Bar */}
-        <header className="sticky top-0 z-30 h-16 bg-[#07080C]/75 backdrop-blur-xl border-b border-white/[0.08] shadow-[inset_0_-1px_0_rgba(255,255,255,0.03)]">
-          <div className="max-w-6xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4 sm:gap-8">
+        <header className="sticky top-0 shrink-0 z-30 h-16 bg-[#07080C]/75 backdrop-blur-xl border-b border-white/[0.08] shadow-[inset_0_-1px_0_rgba(255,255,255,0.03)]">
+          <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-4 sm:gap-8">
             {/* Zone 1: Brand wordmark + small gradient dot */}
             <button
               type="button"
@@ -177,8 +181,18 @@ export default function App() {
         </header>
 
         {/* Main Content */}
-        <main className="relative z-10 flex-1">
-          <div className={activeTab === 'talk' ? 'block' : 'hidden'}>
+        <main
+          className={`relative z-10 flex-1 ${
+            activeTab === 'talk'
+              ? 'min-h-0 flex flex-col pb-[calc(4rem+max(0.5rem,env(safe-area-inset-bottom)))] md:pb-0'
+              : ''
+          }`}
+        >
+          <div
+            className={
+              activeTab === 'talk' ? 'flex-1 min-h-0 flex flex-col' : 'hidden'
+            }
+          >
             <TalkScreen
               isActiveTab={activeTab === 'talk'}
               defaultWarehouse={settings.defaultWarehouse}

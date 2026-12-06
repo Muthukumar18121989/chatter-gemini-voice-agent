@@ -27,7 +27,7 @@ export function SourceChipList({ sources }: SourceChipListProps) {
 
   return (
     <>
-      <div className="mt-3 flex flex-wrap gap-2">
+      <div className="mt-2.5 flex flex-wrap gap-2">
         {visibleSources.map((src) => {
           const isOpen = selectedId === src.id;
           const Icon =
@@ -42,7 +42,7 @@ export function SourceChipList({ sources }: SourceChipListProps) {
               key={src.id}
               type="button"
               onClick={() => setSelectedId(isOpen ? null : src.id)}
-              className={`min-h-[36px] max-w-full px-3 py-1.5 rounded-full border text-xs font-medium inline-flex items-center gap-1.5 transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] ${
+              className={`min-h-[32px] max-w-full px-2.5 py-1 rounded-[12px] border text-[11px] font-medium inline-flex items-center gap-1.5 transition-all duration-150 ease-out whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] ${
                 isOpen
                   ? 'bg-[#7C5CFF]/20 border-[#7C5CFF]/60 text-slate-50 shadow-[0_0_16px_-4px_rgba(124,92,255,0.5)]'
                   : 'bg-white/[0.04] border-white/[0.09] text-slate-200 hover:bg-white/[0.08] hover:border-white/[0.18]'
