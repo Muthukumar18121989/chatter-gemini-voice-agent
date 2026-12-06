@@ -87,9 +87,13 @@ export interface TranscriptTurn {
   id: string;
   role: 'user' | 'chatter';
   text: string;
+  normalizedLabel?: string;
   timestamp: string;
   latencyMs?: number;
   sources?: SourceReference[];
+  hubChoices?: Warehouse[];
+  hubPromptSku?: string;
+  hubChoiceResolved?: boolean;
   isStreaming?: boolean;
 }
 

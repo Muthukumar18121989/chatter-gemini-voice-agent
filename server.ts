@@ -138,7 +138,11 @@ async function startServer() {
   // Text Mode Agent Turn (Talk text fallback + verification)
   app.post('/api/chat/text', async (req, res) => {
     try {
-      const { prompt } = (req.body || {}) as { prompt?: string };
+      const { prompt, pendingSku, fromChip } = (req.body || {}) as {
+        prompt?: string;
+        pendingSku?: string;
+        fromChip?: boolean;
+      };
       if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
         res.status(400).json({ error: 'prompt is required' });
         return;
@@ -147,6 +151,8 @@ async function startServer() {
       const result = await runTextAgentTurn(prompt, {
         allowActions: true,
         replyLanguage: settings.replyLanguage,
+        pendingSku: typeof pendingSku === 'string' ? pendingSku : undefined,
+        fromChip: Boolean(fromChip),
       });
       res.json(result);
     } catch (err) {
@@ -214,9 +220,16 @@ async function startServer() {
         settings.replyLanguage,
         {
           onAudio: (data) => safeSend({ type: 'audio', data }),
-          onInputTranscript: (text) => safeSend({ type: 'input_transcript', text }),
+          onInputTranscript: (text, normalizedLabel) =>
+            safeSend({ type: 'input_transcript', text, normalizedLabel }),
           onOutputTranscript: (text) => safeSend({ type: 'output_transcript', text }),
           onSources: (sources) => safeSend({ type: 'sources', sources }),
+          onHubClarification: (sku) =>
+            safeSend({
+              type: 'hub_clarification',
+              sku,
+              hubChoices: ['Chennai', 'Delhi', 'Pune'],
+            }),
           onPendingAction: (action) => safeSend({ type: 'pending_action', action }),
           onActionResolved: (action) => safeSend({ type: 'action_resolved', action }),
           onInterrupted: () => safeSend({ type: 'interrupted' }),
@@ -256,6 +269,7 @@ async function startServer() {
           type?: string;
           audio?: string;
           text?: string;
+          pendingSku?: string;
           replyLanguage?: string;
           actionId?: string;
           decision?: 'confirm' | 'cancel';
@@ -264,7 +278,8 @@ async function startServer() {
         if (msg.type === 'audio' && typeof msg.audio === 'string' && liveSession) {
           liveSession.sendAudio(msg.audio);
         } else if (msg.type === 'text' && typeof msg.text === 'string' && liveSession) {
-          liveSession.sendText(msg.text);
+          const pendingSku = typeof msg.pendingSku === 'string' ? msg.pendingSku : undefined;
+          liveSession.sendText(msg.text, pendingSku);
         } else if (msg.type === 'set_reply_language' && typeof msg.replyLanguage === 'string') {
           if (VALID_REPLY_LANGS.includes(msg.replyLanguage as ReplyLanguage)) {
             const lang = msg.replyLanguage as ReplyLanguage;

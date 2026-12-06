@@ -22,6 +22,7 @@ import {
   downsampleBuffer,
   float32ToBase64Pcm16,
 } from '../utils/audio';
+import { formatNormalizedLabel, normalizeTranscript } from '../utils/normalize';
 import { ConfirmationCard } from './ConfirmationCard';
 import { SourceChipList } from './SourceChipList';
 import { VoiceOrb, type VoiceState } from './VoiceOrb';
@@ -138,6 +139,7 @@ export function TalkScreen({
   const currentUserTurnIdRef = useRef<string | null>(null);
   const currentChatterTurnIdRef = useRef<string | null>(null);
   const pendingSourcesRef = useRef<SourceReference[]>([]);
+  const activeClarificationSkuRef = useRef<string | null>(null);
   const turnFirstAudioRecordedRef = useRef(false);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -207,6 +209,7 @@ export function TalkScreen({
     currentUserTurnIdRef.current = null;
     currentChatterTurnIdRef.current = null;
     pendingSourcesRef.current = [];
+    activeClarificationSkuRef.current = null;
     turnFirstAudioRecordedRef.current = false;
     setMicLevel(0);
   }, [stopPlayback]);
@@ -247,23 +250,29 @@ export function TalkScreen({
     };
   }, [stopSession]);
 
-  const appendUserTranscript = useCallback((chunk: string) => {
+  const appendUserTranscript = useCallback((chunk: string, normalizedLabel?: string) => {
     if (!chunk) return;
     setTurns((prev) => {
       const activeId = currentUserTurnIdRef.current;
       if (activeId) {
-        return prev.map((t) =>
-          t.id === activeId ? { ...t, text: `${t.text}${chunk}` } : t
-        );
+        return prev.map((t) => {
+          if (t.id !== activeId) return t;
+          const nextText = `${t.text}${chunk}`;
+          const nextLabel = normalizedLabel ?? normalizeTranscript(nextText).displayLabel ?? t.normalizedLabel;
+          return { ...t, text: nextText, normalizedLabel: nextLabel };
+        });
       }
       const newId = `usr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       currentUserTurnIdRef.current = newId;
+      const initialText = chunk.trimStart();
+      const initialLabel = normalizedLabel ?? normalizeTranscript(initialText).displayLabel;
       return [
         ...prev,
         {
           id: newId,
           role: 'user',
-          text: chunk.trimStart(),
+          text: initialText,
+          normalizedLabel: initialLabel,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
           isStreaming: true,
         },
@@ -325,6 +334,39 @@ export function TalkScreen({
       );
     }
   }, []);
+
+  const attachHubClarification = useCallback(
+    (sku?: string, hubChoices: Warehouse[] = ['Chennai', 'Delhi', 'Pune']) => {
+      if (sku) {
+        activeClarificationSkuRef.current = sku;
+      }
+      const activeId = currentChatterTurnIdRef.current;
+      setTurns((prev) => {
+        let targetIndex = activeId ? prev.findIndex((t) => t.id === activeId) : -1;
+        if (targetIndex === -1) {
+          for (let i = prev.length - 1; i >= 0; i -= 1) {
+            if (prev[i].role === 'chatter') {
+              targetIndex = i;
+              break;
+            }
+          }
+        }
+        if (targetIndex === -1) return prev;
+        return prev.map((t, idx) =>
+          idx === targetIndex
+            ? {
+                ...t,
+                hubChoices,
+                hubPromptSku: sku,
+                hubChoiceResolved: false,
+                sources: [],
+              }
+            : t
+        );
+      });
+    },
+    []
+  );
 
   const playPcm24kChunk = useCallback(
     (base64Audio: string) => {
@@ -456,6 +498,9 @@ export function TalkScreen({
             type: string;
             data?: string;
             text?: string;
+            normalizedLabel?: string;
+            sku?: string;
+            hubChoices?: Warehouse[];
             sources?: SourceReference[];
             action?: PendingAction;
             message?: string;
@@ -488,7 +533,12 @@ export function TalkScreen({
           if (msg.type === 'input_transcript' && msg.text) {
             isUserSpeakingRef.current = true;
             lastVoiceActiveAtRef.current = performance.now();
-            appendUserTranscript(msg.text);
+            appendUserTranscript(msg.text, msg.normalizedLabel);
+            return;
+          }
+
+          if (msg.type === 'hub_clarification') {
+            attachHubClarification(msg.sku, msg.hubChoices || ['Chennai', 'Delhi', 'Pune']);
             return;
           }
 
@@ -681,6 +731,7 @@ export function TalkScreen({
     [
       appendChatterTranscript,
       appendUserTranscript,
+      attachHubClarification,
       attachSourcesToCurrentTurn,
       clearReconnectTimer,
       ensureChatterTurn,
@@ -793,14 +844,33 @@ export function TalkScreen({
       setTextInput('');
     }
 
+    const norm = normalizeTranscript(trimmed);
+    const carriedSku =
+      !isolated && norm.hubs.length > 0 && norm.skus.length === 0
+        ? activeClarificationSkuRef.current || undefined
+        : undefined;
+    const immediateNormalizedLabel = formatNormalizedLabel(
+      norm.hubs,
+      norm.skus.length > 0 ? norm.skus : carriedSku ? [carriedSku] : []
+    );
+
+    if (carriedSku) {
+      activeClarificationSkuRef.current = null;
+      setTurns((prev) =>
+        prev.map((t) => (t.hubChoices?.length ? { ...t, hubChoiceResolved: true } : t))
+      );
+    }
+
     // If Live WebSocket is active and this is NOT an isolated Quick Floor Command, send to live session
     if (!isolated && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       currentUserTurnIdRef.current = null;
-      appendUserTranscript(trimmed);
+      appendUserTranscript(trimmed, immediateNormalizedLabel);
       speechEndedAtRef.current = performance.now();
       turnFirstAudioRecordedRef.current = false;
       setLiveState('thinking');
-      wsRef.current.send(JSON.stringify({ type: 'text', text: trimmed }));
+      wsRef.current.send(
+        JSON.stringify({ type: 'text', text: trimmed, pendingSku: carriedSku })
+      );
       return;
     }
 
@@ -813,6 +883,7 @@ export function TalkScreen({
         id: userTurnId,
         role: 'user',
         text: trimmed,
+        normalizedLabel: immediateNormalizedLabel,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       },
     ]);
@@ -821,11 +892,14 @@ export function TalkScreen({
       const res = await fetch('/api/chat/text', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: trimmed }),
+        body: JSON.stringify({ prompt: trimmed, pendingSku: carriedSku }),
       });
       const data = (await res.json()) as {
         answer?: string;
         sources?: SourceReference[];
+        normalizedQuery?: string;
+        hubChoices?: Warehouse[];
+        hubPromptSku?: string;
         pendingAction?: PendingAction;
         resolvedAction?: PendingAction;
         latencyMs?: number;
@@ -833,15 +907,31 @@ export function TalkScreen({
       };
       if (!res.ok) throw new Error(data.error || 'Text query failed');
 
+      if (data.hubPromptSku) {
+        activeClarificationSkuRef.current = data.hubPromptSku;
+      } else if (norm.hubs.length > 0 || norm.skus.length > 0) {
+        activeClarificationSkuRef.current = null;
+      }
+
       setTurns((prev) => [
-        ...prev,
+        ...prev.map((t) =>
+          t.id === userTurnId && data.normalizedQuery
+            ? { ...t, normalizedLabel: data.normalizedQuery }
+            : t
+        ),
         {
           id: `cht-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           role: 'chatter',
           text: data.answer || '',
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          latencyMs: typeof data.latencyMs === 'number' && Number.isFinite(data.latencyMs) ? data.latencyMs : undefined,
+          latencyMs:
+            typeof data.latencyMs === 'number' && Number.isFinite(data.latencyMs)
+              ? data.latencyMs
+              : undefined,
           sources: (data.sources || []).slice(0, 3),
+          hubChoices: data.hubChoices,
+          hubPromptSku: data.hubPromptSku,
+          hubChoiceResolved: false,
         },
       ]);
 
@@ -854,6 +944,84 @@ export function TalkScreen({
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed');
+    } finally {
+      setIsSendingText(false);
+    }
+  };
+
+  const handleHubChipTap = async (chatterTurnId: string, hub: Warehouse, sku?: string) => {
+    if (isSendingText) return;
+    setError(null);
+    activeClarificationSkuRef.current = null;
+
+    setTurns((prev) =>
+      prev.map((t) =>
+        t.id === chatterTurnId || t.hubChoices?.length
+          ? { ...t, hubChoiceResolved: true }
+          : t
+      )
+    );
+
+    const chipNormalizedLabel = formatNormalizedLabel([hub], sku ? [sku] : []);
+
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      currentUserTurnIdRef.current = null;
+      appendUserTranscript(hub, chipNormalizedLabel);
+      speechEndedAtRef.current = performance.now();
+      turnFirstAudioRecordedRef.current = false;
+      setLiveState('thinking');
+      wsRef.current.send(JSON.stringify({ type: 'text', text: hub, pendingSku: sku }));
+      return;
+    }
+
+    setIsSendingText(true);
+    const userTurnId = `usr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setTurns((prev) => [
+      ...prev,
+      {
+        id: userTurnId,
+        role: 'user',
+        text: hub,
+        normalizedLabel: chipNormalizedLabel,
+        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      },
+    ]);
+
+    try {
+      const res = await fetch('/api/chat/text', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: hub, pendingSku: sku, fromChip: true }),
+      });
+      const data = (await res.json()) as {
+        answer?: string;
+        sources?: SourceReference[];
+        normalizedQuery?: string;
+        latencyMs?: number;
+        error?: string;
+      };
+      if (!res.ok) throw new Error(data.error || 'Hub lookup failed');
+
+      setTurns((prev) => [
+        ...prev.map((t) =>
+          t.id === userTurnId && data.normalizedQuery
+            ? { ...t, normalizedLabel: data.normalizedQuery }
+            : t
+        ),
+        {
+          id: `cht-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          role: 'chatter',
+          text: data.answer || '',
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          latencyMs:
+            typeof data.latencyMs === 'number' && Number.isFinite(data.latencyMs)
+              ? data.latencyMs
+              : undefined,
+          sources: (data.sources || []).slice(0, 3),
+        },
+      ]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Hub lookup failed');
     } finally {
       setIsSendingText(false);
     }
@@ -1020,7 +1188,10 @@ export function TalkScreen({
               {turns.length > 0 && (
                 <button
                   type="button"
-                  onClick={() => setTurns([])}
+                  onClick={() => {
+                    activeClarificationSkuRef.current = null;
+                    setTurns([]);
+                  }}
                   className="min-h-[36px] px-2.5 text-xs text-slate-400 hover:text-slate-100 transition-colors cursor-pointer"
                 >
                   Clear
@@ -1063,47 +1234,75 @@ export function TalkScreen({
                       )}
 
                       <div
-                        className={`max-w-[88%] sm:max-w-[80%] px-4 py-3.5 border ${
-                          isUser
-                            ? 'rounded-[20px] rounded-br-md bg-white/[0.06] border-white/[0.11]'
-                            : 'rounded-[20px] rounded-bl-md bg-white/[0.03] border-white/[0.08]'
+                        className={`max-w-[88%] sm:max-w-[80%] flex flex-col ${
+                          isUser ? 'items-end' : 'items-start'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-4 text-[11px] mb-1.5">
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={`font-semibold ${
-                                isUser ? 'text-slate-200' : 'accent-gradient-text'
-                              }`}
-                            >
-                              {isUser ? 'Manager' : 'Chatter'}
-                            </span>
-                            <span className="text-slate-500 font-mono tabular-nums">
-                              {turn.timestamp}
-                            </span>
+                        <div
+                          className={`w-full px-4 py-3.5 border ${
+                            isUser
+                              ? 'rounded-[20px] rounded-br-md bg-white/[0.06] border-white/[0.11]'
+                              : 'rounded-[20px] rounded-bl-md bg-white/[0.03] border-white/[0.08]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-4 text-[11px] mb-1.5">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`font-semibold ${
+                                  isUser ? 'text-slate-200' : 'accent-gradient-text'
+                                }`}
+                              >
+                                {isUser ? 'Manager' : 'Chatter'}
+                              </span>
+                              <span className="text-slate-500 font-mono tabular-nums">
+                                {turn.timestamp}
+                              </span>
+                            </div>
+
+                            {!isUser && turn.latencyMs !== undefined && (
+                              <span
+                                className={`font-mono text-[11px] font-medium tabular-nums ${
+                                  turn.latencyMs > 5000
+                                    ? 'text-[#F87171]'
+                                    : turn.latencyMs > 2000
+                                      ? 'text-[#FBBF24]'
+                                      : 'text-[#34D399]'
+                                }`}
+                              >
+                                {turn.latencyMs} ms
+                              </span>
+                            )}
                           </div>
 
-                          {!isUser && turn.latencyMs !== undefined && (
-                            <span
-                              className={`font-mono text-[11px] font-medium tabular-nums ${
-                                turn.latencyMs > 5000
-                                  ? 'text-[#F87171]'
-                                  : turn.latencyMs > 2000
-                                    ? 'text-[#FBBF24]'
-                                    : 'text-[#34D399]'
-                              }`}
-                            >
-                              {turn.latencyMs} ms
-                            </span>
+                          <p className="text-[15px] leading-relaxed text-slate-100 whitespace-pre-wrap">
+                            {turn.text || (turn.isStreaming ? '...' : '')}
+                          </p>
+
+                          {!isUser && turn.hubChoices && turn.hubChoices.length > 0 && (
+                            <div className="mt-3 pt-2.5 border-t border-white/[0.08] flex flex-wrap gap-2">
+                              {turn.hubChoices.map((hub) => (
+                                <button
+                                  key={hub}
+                                  type="button"
+                                  disabled={Boolean(turn.hubChoiceResolved) || isSendingText}
+                                  onClick={() => handleHubChipTap(turn.id, hub, turn.hubPromptSku)}
+                                  className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-white/[0.05] border border-white/[0.14] hover:border-[#22D3EE]/60 hover:bg-[#22D3EE]/10 text-xs font-medium text-slate-100 transition-all disabled:opacity-45 disabled:cursor-default cursor-pointer"
+                                >
+                                  {hub}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
+                          {!isUser && turn.sources && turn.sources.length > 0 && (
+                            <SourceChipList sources={turn.sources} />
                           )}
                         </div>
 
-                        <p className="text-[15px] leading-relaxed text-slate-100 whitespace-pre-wrap">
-                          {turn.text || (turn.isStreaming ? '...' : '')}
-                        </p>
-
-                        {!isUser && turn.sources && turn.sources.length > 0 && (
-                          <SourceChipList sources={turn.sources} />
+                        {isUser && turn.normalizedLabel && (
+                          <div className="mt-1 px-1.5 font-mono text-[11px] text-slate-400">
+                            {turn.normalizedLabel}
+                          </div>
                         )}
                       </div>
                     </motion.div>

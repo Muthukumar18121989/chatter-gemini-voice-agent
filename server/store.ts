@@ -15,6 +15,7 @@ import type {
   TicketStatus,
   Warehouse,
 } from '../src/types.ts';
+import { normalizeTranscript } from '../src/utils/normalize.ts';
 
 function loadJson<T>(relativePath: string): T {
   const fullPath = path.resolve(process.cwd(), relativePath);
@@ -81,6 +82,7 @@ class WarehouseStore {
   private ticketCounter = 216;
   private transferCounter = 4100;
   private poCounter = 7800;
+  private lastTextClarificationSku: string | undefined;
 
   constructor() {
     this.seed();
@@ -123,6 +125,15 @@ class WarehouseStore {
     this.auditLog = [];
     this.pendingActions.clear();
     this.resolvingActionIds.clear();
+    this.lastTextClarificationSku = undefined;
+  }
+
+  public setLastTextClarificationSku(sku?: string) {
+    this.lastTextClarificationSku = sku;
+  }
+
+  public getLastTextClarificationSku(): string | undefined {
+    return this.lastTextClarificationSku;
   }
 
   public getSettings(): AppSettings {
@@ -169,18 +180,19 @@ class WarehouseStore {
   }
 
   public parseValidWarehouse(w: unknown): Warehouse | null {
-    const s = String(w ?? '').trim().toLowerCase();
-    if (!s) return null;
-    if (s === 'chennai' || s.includes('சென்னை') || s.includes('चेन्नई')) return 'Chennai';
-    if (s === 'delhi' || s.includes('டெல்லி') || s.includes('दिल्ली')) return 'Delhi';
-    if (s === 'pune' || s.includes('புனே') || s.includes('पुणे')) return 'Pune';
+    const raw = String(w ?? '').trim();
+    if (!raw) return null;
+    const norm = normalizeTranscript(raw);
+    if (norm.hubs.length > 0) return norm.hubs[0];
     return null;
   }
 
   public findValidSku(skuRaw: unknown): string | null {
-    const q = String(skuRaw ?? '').trim().toUpperCase();
-    if (!q) return null;
-    const exact = this.forecasts.find((f) => f.sku.toUpperCase() === q);
+    const raw = String(skuRaw ?? '').trim();
+    if (!raw) return null;
+    const norm = normalizeTranscript(raw);
+    const candidate = (norm.skus[0] || raw).toUpperCase();
+    const exact = this.forecasts.find((f) => f.sku.toUpperCase() === candidate);
     return exact ? exact.sku : null;
   }
 
@@ -306,26 +318,25 @@ class WarehouseStore {
     sku?: string,
     warehouse?: string
   ): { records: ForecastRecord[]; sources: SourceReference[]; note?: string } {
-    const validWarehouses = ['chennai', 'delhi', 'pune'];
     let targetWh = warehouse?.trim();
 
     if (targetWh && targetWh.toLowerCase() !== 'all') {
-      const normalized = targetWh.toLowerCase();
-      if (!validWarehouses.some((w) => normalized.includes(w))) {
+      const parsedWh = this.parseValidWarehouse(targetWh);
+      if (!parsedWh) {
         return {
           records: [],
           sources: [],
           note: `No forecast data exists for warehouse "${targetWh}". Supported warehouses are Chennai, Delhi, and Pune only.`,
         };
       }
-      if (normalized.includes('chennai')) targetWh = 'Chennai';
-      else if (normalized.includes('delhi')) targetWh = 'Delhi';
-      else if (normalized.includes('pune')) targetWh = 'Pune';
+      targetWh = parsedWh;
     } else {
       targetWh = undefined;
     }
 
-    const qSku = sku?.trim().toLowerCase() || '';
+    const rawSku = sku?.trim() || '';
+    const normSku = rawSku ? normalizeTranscript(rawSku) : null;
+    const qSku = (normSku?.skus[0] || rawSku).toLowerCase();
 
     let matches = this.forecasts.filter((item) => {
       const whMatch = !targetWh || item.warehouse.toLowerCase() === targetWh.toLowerCase();
@@ -449,21 +460,18 @@ class WarehouseStore {
     status?: string,
     ticketId?: string
   ): { records: TicketRecord[]; sources: SourceReference[]; note?: string } {
-    const validWarehouses = ['chennai', 'delhi', 'pune'];
     let targetWh = warehouse?.trim();
 
     if (targetWh && targetWh.toLowerCase() !== 'all') {
-      const norm = targetWh.toLowerCase();
-      if (!validWarehouses.some((w) => norm.includes(w))) {
+      const parsedWh = this.parseValidWarehouse(targetWh);
+      if (!parsedWh) {
         return {
           records: [],
           sources: [],
           note: `No ticket data exists for warehouse "${targetWh}". Supported warehouses are Chennai, Delhi, and Pune only.`,
         };
       }
-      if (norm.includes('chennai')) targetWh = 'Chennai';
-      else if (norm.includes('delhi')) targetWh = 'Delhi';
-      else if (norm.includes('pune')) targetWh = 'Pune';
+      targetWh = parsedWh;
     } else {
       targetWh = undefined;
     }
