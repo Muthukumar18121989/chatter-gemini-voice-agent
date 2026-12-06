@@ -90,9 +90,11 @@ export interface TranscriptTurn {
   normalizedLabel?: string;
   timestamp: string;
   latencyMs?: number;
+  hubUsed?: Warehouse;
   sources?: SourceReference[];
   hubChoices?: Warehouse[];
   hubPromptSku?: string;
+  hubPromptQuery?: string;
   hubChoiceResolved?: boolean;
   isStreaming?: boolean;
 }

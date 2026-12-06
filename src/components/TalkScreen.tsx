@@ -27,6 +27,8 @@ import { ConfirmationCard } from './ConfirmationCard';
 import { SourceChipList } from './SourceChipList';
 import { VoiceOrb, type VoiceState } from './VoiceOrb';
 
+const HUBS: Warehouse[] = ['Chennai', 'Delhi', 'Pune'];
+
 const REPLY_LANGUAGES: ReplyLanguage[] = [
   'Auto',
   'Tanglish',
@@ -85,12 +87,14 @@ const SAMPLE_PROMPTS = [
 
 export function TalkScreen({
   isActiveTab,
-  defaultWarehouse,
+  defaultWarehouse: _defaultWarehouse,
   replyLanguage,
   onReplyLanguageChange,
   onAuditUpdated,
 }: TalkScreenProps) {
+  const [selectedHub, setSelectedHub] = useState<Warehouse | null>(null);
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
+  const [isSessionConnected, setIsSessionConnected] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -105,6 +109,7 @@ export function TalkScreen({
 
   // Refs for real-time audio, WebSocket callbacks & session lifecycle
   const voiceStateRef = useRef<VoiceState>('idle');
+  const selectedHubRef = useRef<Warehouse | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const inputCtxRef = useRef<AudioContext | null>(null);
@@ -121,6 +126,11 @@ export function TalkScreen({
   const isActiveTabRef = useRef(isActiveTab);
   const replyLanguageRef = useRef(replyLanguage);
 
+  // Push-to-Talk refs
+  const isPttActiveRef = useRef(false);
+  const pttFramesSentRef = useRef(0);
+  const orbButtonRef = useRef<HTMLButtonElement | null>(null);
+
   useEffect(() => {
     isActiveTabRef.current = isActiveTab;
   }, [isActiveTab]);
@@ -130,16 +140,16 @@ export function TalkScreen({
   }, [replyLanguage]);
 
   // VAD & Latency tracking refs
-  const isUserSpeakingRef = useRef(false);
   const lastVoiceActiveAtRef = useRef(0);
   const speechEndedAtRef = useRef(0);
-  const bargeInFramesRef = useRef(0);
 
   // Turn assembly refs
   const currentUserTurnIdRef = useRef<string | null>(null);
   const currentChatterTurnIdRef = useRef<string | null>(null);
   const pendingSourcesRef = useRef<SourceReference[]>([]);
+  const pendingHubUsedRef = useRef<Warehouse | null>(null);
   const activeClarificationSkuRef = useRef<string | null>(null);
+  const activeClarificationQueryRef = useRef<string | null>(null);
   const turnFirstAudioRecordedRef = useRef(false);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -165,6 +175,18 @@ export function TalkScreen({
       nextStartTimeRef.current = outputCtxRef.current.currentTime;
     } else {
       nextStartTimeRef.current = 0;
+    }
+  }, []);
+
+  const updateSelectedHub = useCallback((hub: Warehouse | null, syncSocket = true) => {
+    selectedHubRef.current = hub;
+    setSelectedHub(hub);
+    if (syncSocket && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      try {
+        wsRef.current.send(JSON.stringify({ type: 'set_active_hub', activeHub: hub }));
+      } catch {
+        // Ignore socket write race
+      }
     }
   }, []);
 
@@ -203,14 +225,17 @@ export function TalkScreen({
       }
     }
 
-    isUserSpeakingRef.current = false;
+    isPttActiveRef.current = false;
+    pttFramesSentRef.current = 0;
     speechEndedAtRef.current = 0;
-    bargeInFramesRef.current = 0;
     currentUserTurnIdRef.current = null;
     currentChatterTurnIdRef.current = null;
     pendingSourcesRef.current = [];
+    pendingHubUsedRef.current = null;
     activeClarificationSkuRef.current = null;
+    activeClarificationQueryRef.current = null;
     turnFirstAudioRecordedRef.current = false;
+    setIsSessionConnected(false);
     setMicLevel(0);
   }, [stopPlayback]);
 
@@ -239,7 +264,13 @@ export function TalkScreen({
 
   // Stop mic, playback, and WS cleanly whenever leaving the Talk tab
   useEffect(() => {
-    if (!isActiveTab && (voiceStateRef.current !== 'idle' || reconnectTimerRef.current !== null)) {
+    if (
+      !isActiveTab &&
+      (wsRef.current !== null ||
+        mediaStreamRef.current !== null ||
+        voiceStateRef.current !== 'idle' ||
+        reconnectTimerRef.current !== null)
+    ) {
       stopSession(true);
     }
   }, [isActiveTab, stopSession]);
@@ -295,6 +326,7 @@ export function TalkScreen({
     const newId = `cht-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     currentChatterTurnIdRef.current = newId;
     const initialSources = [...pendingSourcesRef.current].slice(0, 3);
+    const initialHubUsed = pendingHubUsedRef.current || undefined;
     setTurns((prev) => [
       ...prev.map((t) =>
         t.id === currentUserTurnIdRef.current ? { ...t, isStreaming: false } : t
@@ -305,6 +337,7 @@ export function TalkScreen({
         text: '',
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         latencyMs: Number.isFinite(latencyMs) ? latencyMs : undefined,
+        hubUsed: initialHubUsed,
         sources: initialSources,
         isStreaming: true,
       },
@@ -335,11 +368,25 @@ export function TalkScreen({
     }
   }, []);
 
+  const attachHubUsedToCurrentTurn = useCallback((hub: Warehouse) => {
+    pendingHubUsedRef.current = hub;
+    const activeId = currentChatterTurnIdRef.current;
+    setTurns((prev) => {
+      let targetIndex = activeId ? prev.findIndex((t) => t.id === activeId) : -1;
+      if (targetIndex === -1) return prev;
+      return prev.map((t, idx) => (idx === targetIndex ? { ...t, hubUsed: hub } : t));
+    });
+  }, []);
+
   const attachHubClarification = useCallback(
-    (sku?: string, hubChoices: Warehouse[] = ['Chennai', 'Delhi', 'Pune']) => {
-      if (sku) {
-        activeClarificationSkuRef.current = sku;
-      }
+    (
+      sku?: string,
+      query?: string,
+      hubChoices: Warehouse[] = ['Chennai', 'Delhi', 'Pune']
+    ) => {
+      activeClarificationSkuRef.current = sku || null;
+      activeClarificationQueryRef.current = !sku && query ? query : null;
+      pendingHubUsedRef.current = null;
       const activeId = currentChatterTurnIdRef.current;
       setTurns((prev) => {
         let targetIndex = activeId ? prev.findIndex((t) => t.id === activeId) : -1;
@@ -358,7 +405,9 @@ export function TalkScreen({
                 ...t,
                 hubChoices,
                 hubPromptSku: sku,
+                hubPromptQuery: !sku ? query : undefined,
                 hubChoiceResolved: false,
+                hubUsed: undefined,
                 sources: [],
               }
             : t
@@ -398,7 +447,7 @@ export function TalkScreen({
           voiceStateRef.current === 'speaking' &&
           currentChatterTurnIdRef.current === null
         ) {
-          setLiveState('listening');
+          setLiveState(isPttActiveRef.current ? 'listening' : 'idle');
         }
       };
       source.start(startAt);
@@ -489,7 +538,10 @@ export function TalkScreen({
         nextStartTimeRef.current = outputCtx.currentTime;
 
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const ws = new WebSocket(`${protocol}//${window.location.host}/api/live`);
+        const activeHubParam = selectedHubRef.current
+          ? `?activeHub=${encodeURIComponent(selectedHubRef.current)}`
+          : '';
+        const ws = new WebSocket(`${protocol}//${window.location.host}/api/live${activeHubParam}`);
         wsRef.current = ws;
 
         ws.onmessage = (event) => {
@@ -499,7 +551,10 @@ export function TalkScreen({
             data?: string;
             text?: string;
             normalizedLabel?: string;
+            detectedHub?: Warehouse;
+            hub?: Warehouse;
             sku?: string;
+            query?: string;
             hubChoices?: Warehouse[];
             sources?: SourceReference[];
             action?: PendingAction;
@@ -513,15 +568,22 @@ export function TalkScreen({
 
           if (msg.type === 'ready') {
             reconnectAttemptsRef.current = 0;
+            setIsSessionConnected(true);
             setStatusNotice(null);
             setError(null);
-            setLiveState('listening');
-            // Explicitly re-send Reply Language lock on every session start & reconnect
+            setLiveState(isPttActiveRef.current ? 'listening' : 'idle');
+            // Explicitly re-send Reply Language & Active Hub on every session start & reconnect
             try {
               ws.send(
                 JSON.stringify({
                   type: 'set_reply_language',
                   replyLanguage: replyLanguageRef.current,
+                })
+              );
+              ws.send(
+                JSON.stringify({
+                  type: 'set_active_hub',
+                  activeHub: selectedHubRef.current,
                 })
               );
             } catch {
@@ -531,14 +593,30 @@ export function TalkScreen({
           }
 
           if (msg.type === 'input_transcript' && msg.text) {
-            isUserSpeakingRef.current = true;
             lastVoiceActiveAtRef.current = performance.now();
+            if (msg.detectedHub) {
+              updateSelectedHub(msg.detectedHub, false);
+            }
             appendUserTranscript(msg.text, msg.normalizedLabel);
             return;
           }
 
+          if (msg.type === 'hub_detected' && msg.hub) {
+            updateSelectedHub(msg.hub, false);
+            return;
+          }
+
+          if (msg.type === 'hub_used' && msg.hub) {
+            attachHubUsedToCurrentTurn(msg.hub);
+            return;
+          }
+
           if (msg.type === 'hub_clarification') {
-            attachHubClarification(msg.sku, msg.hubChoices || ['Chennai', 'Delhi', 'Pune']);
+            attachHubClarification(
+              msg.sku,
+              msg.query,
+              msg.hubChoices || ['Chennai', 'Delhi', 'Pune']
+            );
             return;
           }
 
@@ -557,7 +635,9 @@ export function TalkScreen({
               }
             }
             ensureChatterTurn(latencyMs);
-            setLiveState('speaking');
+            if (!isPttActiveRef.current) {
+              setLiveState('speaking');
+            }
             playPcm24kChunk(msg.data);
             return;
           }
@@ -580,7 +660,8 @@ export function TalkScreen({
             currentChatterTurnIdRef.current = null;
             turnFirstAudioRecordedRef.current = false;
             pendingSourcesRef.current = [];
-            setLiveState('listening');
+            pendingHubUsedRef.current = null;
+            setLiveState(isPttActiveRef.current ? 'listening' : 'idle');
             return;
           }
 
@@ -598,6 +679,7 @@ export function TalkScreen({
           if (msg.type === 'turn_complete') {
             const activeId = currentChatterTurnIdRef.current;
             const finalSources = [...pendingSourcesRef.current].slice(0, 3);
+            const finalHubUsed = pendingHubUsedRef.current || undefined;
             if (activeId) {
               setTurns((prev) =>
                 prev.map((t) =>
@@ -606,6 +688,7 @@ export function TalkScreen({
                         ...t,
                         isStreaming: false,
                         sources: finalSources.length > 0 ? finalSources : t.sources,
+                        hubUsed: t.hubChoices?.length ? undefined : finalHubUsed ?? t.hubUsed,
                       }
                     : t
                 )
@@ -614,10 +697,11 @@ export function TalkScreen({
             currentChatterTurnIdRef.current = null;
             currentUserTurnIdRef.current = null;
             pendingSourcesRef.current = [];
+            pendingHubUsedRef.current = null;
             turnFirstAudioRecordedRef.current = false;
             speechEndedAtRef.current = 0;
             if (activeSourcesRef.current.size === 0) {
-              setLiveState('listening');
+              setLiveState(isPttActiveRef.current ? 'listening' : 'idle');
             }
             return;
           }
@@ -655,12 +739,12 @@ export function TalkScreen({
           isStartingRef.current = false;
           if (!manualStopRef.current && isActiveTabRef.current) {
             scheduleReconnect('Voice session disconnected.');
-          } else if (voiceStateRef.current !== 'idle') {
+          } else if (wsRef.current !== null || voiceStateRef.current !== 'idle') {
             stopSession(true);
           }
         };
 
-        // Mic PCM capture (use smaller buffer for <1.5s latency)
+        // Push-to-Talk Mic PCM capture (streams ONLY while orb or Space is held)
         const source = inputCtx.createMediaStreamSource(stream);
         const bufferSize = inputCtx.sampleRate >= 32000 ? 2048 : 1024;
         const processor = inputCtx.createScriptProcessor(bufferSize, 1, 1);
@@ -670,44 +754,16 @@ export function TalkScreen({
           if (sessionGenRef.current !== gen) return;
           if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
 
+          if (!isPttActiveRef.current) {
+            setMicLevel(0);
+            return;
+          }
+
           const rawSamples = e.inputBuffer.getChannelData(0);
           const rms = computeRms(rawSamples);
           setMicLevel(Math.min(1, rms * 10));
-
-          const now = performance.now();
-          const SPEECH_THRESHOLD = 0.02;
-          const BARGE_IN_THRESHOLD = 0.05;
-
-          // Instant client-side barge-in when user talks over Chatter
-          if (voiceStateRef.current === 'speaking') {
-            if (rms > BARGE_IN_THRESHOLD) {
-              bargeInFramesRef.current += 1;
-              if (bargeInFramesRef.current >= 2) {
-                stopPlayback();
-                bargeInFramesRef.current = 0;
-                isUserSpeakingRef.current = true;
-                lastVoiceActiveAtRef.current = now;
-                currentChatterTurnIdRef.current = null;
-                turnFirstAudioRecordedRef.current = false;
-                setLiveState('listening');
-              }
-            } else {
-              bargeInFramesRef.current = 0;
-            }
-          } else if (voiceStateRef.current === 'listening') {
-            if (rms > SPEECH_THRESHOLD) {
-              isUserSpeakingRef.current = true;
-              lastVoiceActiveAtRef.current = now;
-              speechEndedAtRef.current = 0;
-            } else if (
-              isUserSpeakingRef.current &&
-              now - lastVoiceActiveAtRef.current > 250
-            ) {
-              isUserSpeakingRef.current = false;
-              speechEndedAtRef.current = lastVoiceActiveAtRef.current;
-              setLiveState('thinking');
-            }
-          }
+          lastVoiceActiveAtRef.current = performance.now();
+          pttFramesSentRef.current += 1;
 
           const pcm16k = downsampleBuffer(rawSamples, inputCtx.sampleRate, 16000);
           const base64 = float32ToBase64Pcm16(pcm16k);
@@ -723,6 +779,7 @@ export function TalkScreen({
         isStartingRef.current = false;
       } catch (err) {
         isStartingRef.current = false;
+        isPttActiveRef.current = false;
         if (sessionGenRef.current !== gen) return;
         setError(formatMicError(err));
         stopSession(true);
@@ -732,6 +789,7 @@ export function TalkScreen({
       appendChatterTranscript,
       appendUserTranscript,
       attachHubClarification,
+      attachHubUsedToCurrentTurn,
       attachSourcesToCurrentTurn,
       clearReconnectTimer,
       ensureChatterTurn,
@@ -741,6 +799,7 @@ export function TalkScreen({
       setLiveState,
       stopPlayback,
       stopSession,
+      updateSelectedHub,
     ]
   );
 
@@ -751,7 +810,7 @@ export function TalkScreen({
   // Surface browser offline/online state gracefully for active sessions
   useEffect(() => {
     const handleOffline = () => {
-      if (!manualStopRef.current && voiceStateRef.current !== 'idle') {
+      if (!manualStopRef.current && (isSessionConnected || voiceStateRef.current !== 'idle')) {
         setStatusNotice('Network offline. Waiting to reconnect...');
       }
     };
@@ -767,19 +826,108 @@ export function TalkScreen({
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('online', handleOnline);
     };
-  }, [clearReconnectTimer]);
+  }, [clearReconnectTimer, isSessionConnected]);
 
-  const handleMicTap = () => {
-    if (isStartingRef.current || voiceStateRef.current === 'connecting') {
-      // Prevent duplicate sessions on rapid repeated mic taps
+  const handlePttStart = useCallback(() => {
+    if (!isActiveTabRef.current || isPttActiveRef.current) return;
+    isPttActiveRef.current = true;
+    pttFramesSentRef.current = 0;
+
+    // Barge-in immediately if Chatter is currently speaking
+    stopPlayback();
+    currentUserTurnIdRef.current = null;
+    currentChatterTurnIdRef.current = null;
+    pendingSourcesRef.current = [];
+    pendingHubUsedRef.current = null;
+    turnFirstAudioRecordedRef.current = false;
+    speechEndedAtRef.current = 0;
+
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      try {
+        wsRef.current.send(
+          JSON.stringify({ type: 'set_active_hub', activeHub: selectedHubRef.current })
+        );
+      } catch {
+        // Ignore
+      }
+      setLiveState('listening');
       return;
     }
-    if (voiceStateRef.current === 'idle') {
+
+    if (!isStartingRef.current && voiceStateRef.current !== 'connecting') {
       void startSession(false);
-    } else {
-      stopSession(true);
     }
-  };
+  }, [setLiveState, startSession, stopPlayback]);
+
+  const handlePttEnd = useCallback(() => {
+    if (!isPttActiveRef.current) return;
+    isPttActiveRef.current = false;
+    setMicLevel(0);
+
+    if (
+      wsRef.current &&
+      wsRef.current.readyState === WebSocket.OPEN &&
+      pttFramesSentRef.current > 0
+    ) {
+      speechEndedAtRef.current = performance.now();
+      turnFirstAudioRecordedRef.current = false;
+      setLiveState('thinking');
+      try {
+        wsRef.current.send(JSON.stringify({ type: 'audio_end' }));
+      } catch {
+        // Ignore
+      }
+    } else if (voiceStateRef.current === 'listening') {
+      setLiveState('idle');
+    }
+  }, [setLiveState]);
+
+  // Global Push-to-Talk listeners: Spacebar hold + pointerup/cancel/blur safety release
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!isActiveTabRef.current || e.code !== 'Space' || e.repeat) return;
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        const isTypingField =
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable;
+        if (isTypingField) return;
+        if (tag === 'BUTTON' && target !== orbButtonRef.current) return;
+      }
+      e.preventDefault();
+      handlePttStart();
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code !== 'Space') return;
+      if (isPttActiveRef.current) {
+        e.preventDefault();
+        handlePttEnd();
+      }
+    };
+
+    const onPointerRelease = () => {
+      if (isPttActiveRef.current) {
+        handlePttEnd();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('pointerup', onPointerRelease);
+    window.addEventListener('pointercancel', onPointerRelease);
+    window.addEventListener('blur', onPointerRelease);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('pointerup', onPointerRelease);
+      window.removeEventListener('pointercancel', onPointerRelease);
+      window.removeEventListener('blur', onPointerRelease);
+    };
+  }, [handlePttEnd, handlePttStart]);
 
   const handleActionDecision = async (
     actionId: string,
@@ -845,17 +993,30 @@ export function TalkScreen({
     }
 
     const norm = normalizeTranscript(trimmed);
+    const detectedSingleHub = norm.hubs.length === 1 ? norm.hubs[0] : undefined;
+    if (detectedSingleHub) {
+      updateSelectedHub(detectedSingleHub);
+    }
+
+    const effectiveHubForTurn = detectedSingleHub ?? (isolated ? null : selectedHubRef.current);
+
     const carriedSku =
-      !isolated && norm.hubs.length > 0 && norm.skus.length === 0
+      !isolated && norm.hubs.length === 1 && norm.skus.length === 0
         ? activeClarificationSkuRef.current || undefined
         : undefined;
+    const carriedQuery =
+      !isolated && !carriedSku && norm.hubs.length === 1 && norm.skus.length === 0
+        ? activeClarificationQueryRef.current || undefined
+        : undefined;
+
     const immediateNormalizedLabel = formatNormalizedLabel(
       norm.hubs,
       norm.skus.length > 0 ? norm.skus : carriedSku ? [carriedSku] : []
     );
 
-    if (carriedSku) {
+    if (carriedSku || carriedQuery) {
       activeClarificationSkuRef.current = null;
+      activeClarificationQueryRef.current = null;
       setTurns((prev) =>
         prev.map((t) => (t.hubChoices?.length ? { ...t, hubChoiceResolved: true } : t))
       );
@@ -869,7 +1030,13 @@ export function TalkScreen({
       turnFirstAudioRecordedRef.current = false;
       setLiveState('thinking');
       wsRef.current.send(
-        JSON.stringify({ type: 'text', text: trimmed, pendingSku: carriedSku })
+        JSON.stringify({
+          type: 'text',
+          text: trimmed,
+          pendingSku: carriedSku,
+          pendingQuery: carriedQuery,
+          activeHub: effectiveHubForTurn,
+        })
       );
       return;
     }
@@ -892,14 +1059,22 @@ export function TalkScreen({
       const res = await fetch('/api/chat/text', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: trimmed, pendingSku: carriedSku }),
+        body: JSON.stringify({
+          prompt: trimmed,
+          pendingSku: carriedSku,
+          pendingQuery: carriedQuery,
+          activeHub: effectiveHubForTurn,
+        }),
       });
       const data = (await res.json()) as {
         answer?: string;
         sources?: SourceReference[];
         normalizedQuery?: string;
+        hubDetected?: Warehouse;
+        hubUsed?: Warehouse;
         hubChoices?: Warehouse[];
         hubPromptSku?: string;
+        hubPromptQuery?: string;
         pendingAction?: PendingAction;
         resolvedAction?: PendingAction;
         latencyMs?: number;
@@ -907,10 +1082,19 @@ export function TalkScreen({
       };
       if (!res.ok) throw new Error(data.error || 'Text query failed');
 
+      if (data.hubDetected) {
+        updateSelectedHub(data.hubDetected);
+      }
+
       if (data.hubPromptSku) {
         activeClarificationSkuRef.current = data.hubPromptSku;
+        activeClarificationQueryRef.current = null;
+      } else if (data.hubPromptQuery) {
+        activeClarificationSkuRef.current = null;
+        activeClarificationQueryRef.current = data.hubPromptQuery;
       } else if (norm.hubs.length > 0 || norm.skus.length > 0) {
         activeClarificationSkuRef.current = null;
+        activeClarificationQueryRef.current = null;
       }
 
       setTurns((prev) => [
@@ -928,9 +1112,11 @@ export function TalkScreen({
             typeof data.latencyMs === 'number' && Number.isFinite(data.latencyMs)
               ? data.latencyMs
               : undefined,
+          hubUsed: data.hubUsed,
           sources: (data.sources || []).slice(0, 3),
           hubChoices: data.hubChoices,
           hubPromptSku: data.hubPromptSku,
+          hubPromptQuery: data.hubPromptQuery,
           hubChoiceResolved: false,
         },
       ]);
@@ -949,10 +1135,17 @@ export function TalkScreen({
     }
   };
 
-  const handleHubChipTap = async (chatterTurnId: string, hub: Warehouse, sku?: string) => {
+  const handleHubChipTap = async (
+    chatterTurnId: string,
+    hub: Warehouse,
+    sku?: string,
+    query?: string
+  ) => {
     if (isSendingText) return;
     setError(null);
     activeClarificationSkuRef.current = null;
+    activeClarificationQueryRef.current = null;
+    updateSelectedHub(hub);
 
     setTurns((prev) =>
       prev.map((t) =>
@@ -970,7 +1163,15 @@ export function TalkScreen({
       speechEndedAtRef.current = performance.now();
       turnFirstAudioRecordedRef.current = false;
       setLiveState('thinking');
-      wsRef.current.send(JSON.stringify({ type: 'text', text: hub, pendingSku: sku }));
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'text',
+          text: hub,
+          pendingSku: sku,
+          pendingQuery: query,
+          activeHub: hub,
+        })
+      );
       return;
     }
 
@@ -991,12 +1192,19 @@ export function TalkScreen({
       const res = await fetch('/api/chat/text', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: hub, pendingSku: sku, fromChip: true }),
+        body: JSON.stringify({
+          prompt: hub,
+          pendingSku: sku,
+          pendingQuery: query,
+          activeHub: hub,
+          fromChip: Boolean(sku),
+        }),
       });
       const data = (await res.json()) as {
         answer?: string;
         sources?: SourceReference[];
         normalizedQuery?: string;
+        hubUsed?: Warehouse;
         latencyMs?: number;
         error?: string;
       };
@@ -1017,6 +1225,7 @@ export function TalkScreen({
             typeof data.latencyMs === 'number' && Number.isFinite(data.latencyMs)
               ? data.latencyMs
               : undefined,
+          hubUsed: data.hubUsed ?? hub,
           sources: (data.sources || []).slice(0, 3),
         },
       ]);
@@ -1036,14 +1245,43 @@ export function TalkScreen({
           <section className="glass-card p-5 sm:p-8 flex flex-col items-center">
             <div className="flex items-center justify-between gap-2 w-full text-xs text-slate-400 mb-3">
               <span className="truncate min-w-0">
-                Hub Scope:{' '}
+                Active Hub:{' '}
                 <span className="text-slate-200 font-medium">
-                  {defaultWarehouse === 'All' ? 'Explicit · Chennai / Delhi / Pune' : defaultWarehouse}
+                  {selectedHub || 'None (Select or Speak)'}
                 </span>
               </span>
               <span className="font-mono text-[11px] text-slate-300 tabular-nums whitespace-nowrap shrink-0">
-                {voiceState === 'idle' ? 'Voice Standby' : '16k / 24k PCM'}
+                {isSessionConnected ? 'Push-to-Talk Ready' : 'Voice Standby'}
               </span>
+            </div>
+
+            {/* Hub Pill Selector (Chennai | Delhi | Pune; none selected by default) */}
+            <div
+              role="group"
+              aria-label="Active Hub"
+              className="mb-2.5 max-w-full p-1 rounded-full bg-white/[0.03] border border-white/[0.08] flex flex-wrap justify-center items-center gap-1"
+            >
+              {HUBS.map((hub) => {
+                const isSelected = selectedHub === hub;
+                return (
+                  <button
+                    key={hub}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      updateSelectedHub(isSelected ? null : hub);
+                    }}
+                    className={`min-h-[34px] px-3.5 py-1 rounded-full text-[11px] font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                      isSelected
+                        ? 'accent-gradient-bg text-[#07080C] font-semibold shadow-[0_4px_14px_-4px_rgba(34,211,238,0.45)]'
+                        : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    {hub}
+                  </button>
+                );
+              })}
             </div>
 
             {/* Live Reply Language Pill Toggle */}
@@ -1058,7 +1296,8 @@ export function TalkScreen({
                   <button
                     key={lang}
                     type="button"
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.currentTarget.blur();
                       onReplyLanguageChange(lang);
                       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
                         wsRef.current.send(
@@ -1081,12 +1320,15 @@ export function TalkScreen({
             <VoiceOrb
               voiceState={voiceState}
               micLevel={micLevel}
-              onTap={handleMicTap}
+              isSessionConnected={isSessionConnected}
+              onPressStart={handlePttStart}
+              onPressEnd={handlePttEnd}
+              buttonRef={orbButtonRef}
             />
 
             {/* Secondary Controls Row */}
             <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-              {voiceState !== 'idle' && (
+              {(isSessionConnected || voiceState !== 'idle') && (
                 <button
                   type="button"
                   onClick={() => stopSession(true)}
@@ -1190,6 +1432,7 @@ export function TalkScreen({
                   type="button"
                   onClick={() => {
                     activeClarificationSkuRef.current = null;
+                    activeClarificationQueryRef.current = null;
                     setTurns([]);
                   }}
                   className="min-h-[36px] px-2.5 text-xs text-slate-400 hover:text-slate-100 transition-colors cursor-pointer"
@@ -1202,7 +1445,7 @@ export function TalkScreen({
             {turns.length === 0 ? (
               <div className="py-10 text-center space-y-2">
                 <p className="text-sm text-slate-200">
-                  Tap the orb above and speak in Tamil, Hindi, English, Tanglish, or Hinglish.
+                  Hold the orb or Spacebar to speak in Tamil, Hindi, English, Tanglish, or Hinglish.
                 </p>
                 <p className="text-xs text-slate-400">
                   Grounded replies cite warehouse Forecasts, SOPs, or ITSM Tickets.
@@ -1245,8 +1488,8 @@ export function TalkScreen({
                               : 'rounded-[20px] rounded-bl-md bg-white/[0.03] border-white/[0.08]'
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-4 text-[11px] mb-1.5">
-                            <div className="flex items-center gap-2">
+                          <div className="flex items-center justify-between gap-3 text-[11px] mb-1.5">
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
                               <span
                                 className={`font-semibold ${
                                   isUser ? 'text-slate-200' : 'accent-gradient-text'
@@ -1257,11 +1500,16 @@ export function TalkScreen({
                               <span className="text-slate-500 font-mono tabular-nums">
                                 {turn.timestamp}
                               </span>
+                              {!isUser && turn.hubUsed && (
+                                <span className="px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/[0.1] font-mono text-[10px] font-medium text-[#22D3EE]">
+                                  Hub: {turn.hubUsed}
+                                </span>
+                              )}
                             </div>
 
                             {!isUser && turn.latencyMs !== undefined && (
                               <span
-                                className={`font-mono text-[11px] font-medium tabular-nums ${
+                                className={`font-mono text-[11px] font-medium tabular-nums shrink-0 ${
                                   turn.latencyMs > 5000
                                     ? 'text-[#F87171]'
                                     : turn.latencyMs > 2000
@@ -1285,7 +1533,14 @@ export function TalkScreen({
                                   key={hub}
                                   type="button"
                                   disabled={Boolean(turn.hubChoiceResolved) || isSendingText}
-                                  onClick={() => handleHubChipTap(turn.id, hub, turn.hubPromptSku)}
+                                  onClick={() =>
+                                    handleHubChipTap(
+                                      turn.id,
+                                      hub,
+                                      turn.hubPromptSku,
+                                      turn.hubPromptQuery
+                                    )
+                                  }
                                   className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-white/[0.05] border border-white/[0.14] hover:border-[#22D3EE]/60 hover:bg-[#22D3EE]/10 text-xs font-medium text-slate-100 transition-all disabled:opacity-45 disabled:cursor-default cursor-pointer"
                                 >
                                   {hub}

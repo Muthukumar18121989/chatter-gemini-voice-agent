@@ -57,11 +57,12 @@ LANGUAGE & SCRIPT (CRITICAL):
 
 HUBS & EXPLICIT WAREHOUSE RULE (CRITICAL):
 - Hubs: only Chennai, Delhi, Pune exist.
-- Every stock/forecast tool call (get_forecast) must have an explicit hub parameter taken from the user's words.
-- If a SKU is mentioned (e.g. SKU-104) without a hub, ask: "SKU-104 ku entha hub? Chennai, Delhi, illa Pune?".
-- If no hub was clearly said and no SKU was named, ask "Entha hub? Chennai, Delhi, illa Pune?" in the user's language.
-- If the manager's next reply names any hub (Chennai, Delhi, or Pune), keep the SKU from the previous question and call get_forecast right away without asking again.
-- Never default to a hub or reuse one from an earlier turn unless the user says "same".
+- If ACTIVE HUB is set above (e.g. ACTIVE HUB = Delhi), use that hub for stock/forecast/ticket/action lookups unless the user clearly names a different hub (Chennai, Delhi, or Pune) in their words.
+- If ACTIVE HUB = NONE and the user did not clearly name Chennai, Delhi, or Pune:
+  - If a SKU is mentioned (e.g. SKU-104), ask: "SKU-104 ku entha hub? Chennai, Delhi, illa Pune?".
+  - Otherwise ask: "Entha hub? Chennai, Delhi, illa Pune?" in the user's language.
+- If the manager's next reply names any hub (Chennai, Delhi, or Pune), keep the SKU or question from the previous turn and answer straight away without asking again.
+- NEVER default to Chennai or any other hub when ACTIVE HUB = NONE and no hub was spoken.
 
 GROUNDING & ANSWER FORMAT:
 - Always call get_forecast, search_sop, or get_tickets before stating any stock, forecast, SOP rule, or ticket status. Never invent numbers or IDs.
@@ -78,9 +79,24 @@ SAFE ACTIONS & CONFIRMATION:
 - NEVER call confirm_pending_action unless the user explicitly says yes / confirm / aamaa / haan (to confirm) or cancel / no / illa / nahi (to cancel).
 - After an action is confirmed and executed, read back the confirmed result including the exact ID (e.g. TRF-4101, PO-7801, TKT-216) in ONE short sentence.`;
 
-export function buildSystemInstruction(replyLanguage: ReplyLanguage): string {
+export function buildSystemInstruction(
+  replyLanguage: ReplyLanguage,
+  activeHub?: Warehouse | null
+): string {
+  const parts: string[] = [];
   const lock = buildReplyLanguageLock(replyLanguage);
-  return lock ? `${lock}\n\n${CHATTER_SYSTEM_INSTRUCTION}` : CHATTER_SYSTEM_INSTRUCTION;
+  if (lock) parts.push(lock);
+  if (activeHub) {
+    parts.push(
+      `ACTIVE HUB = ${activeHub}. Use this hub unless the user clearly says a different hub name.`
+    );
+  } else {
+    parts.push(
+      `ACTIVE HUB = NONE. No hub pill is selected. Never default to Chennai, Delhi, or Pune. If the user does not clearly name Chennai, Delhi, or Pune, ask which hub.`
+    );
+  }
+  parts.push(CHATTER_SYSTEM_INSTRUCTION);
+  return parts.join('\n\n');
 }
 
 export const TOOL_DECLARATIONS: FunctionDeclaration[] = [
@@ -229,10 +245,13 @@ export interface ToolExecutionContext {
   onPendingAction?: (action: PendingAction) => void;
   onActionResolved?: (action: PendingAction) => void;
   allowActions: boolean;
+  activeHub?: Warehouse | null;
   lastExplicitHub?: HubName;
   onExplicitHubUsed?: (hub: HubName) => void;
+  onHubDetected?: (hub: Warehouse) => void;
+  onHubUsed?: (hub: Warehouse) => void;
   pendingClarificationSku?: string;
-  onHubClarificationNeeded?: (sku: string) => void;
+  onHubClarificationNeeded?: (sku?: string) => void;
   onHubClarificationResolved?: () => void;
   replyLanguage?: ReplyLanguage;
 }
@@ -445,58 +464,72 @@ export async function executeToolCall(
           ? ` Reply strictly in ${ctx.replyLanguage}.`
           : ' Reply in the user language.';
 
-      if (scope.explicitHubs.length > 0) {
-        if (scope.explicitHubs.length === 1) {
-          resolvedWh = scope.explicitHubs[0];
-          ctx.onExplicitHubUsed?.(scope.explicitHubs[0]);
+      const knownSku =
+        store.findValidSku(safeArgs.sku) ||
+        utteranceNorm.skus[0] ||
+        ctx.pendingClarificationSku;
+
+      if (scope.explicitHubs.length === 1) {
+        resolvedWh = scope.explicitHubs[0];
+        ctx.onHubDetected?.(scope.explicitHubs[0]);
+        ctx.onExplicitHubUsed?.(scope.explicitHubs[0]);
+      } else if (scope.explicitHubs.length > 1) {
+        const parsedReqWh = store.parseValidWarehouse(requestedWh);
+        const matched =
+          parsedReqWh && scope.explicitHubs.includes(parsedReqWh) ? parsedReqWh : undefined;
+        if (matched) {
+          resolvedWh = matched;
+          ctx.onExplicitHubUsed?.(matched);
+        } else if (requestedWh.toLowerCase() === 'all') {
+          resolvedWh = 'All';
         } else {
-          const parsedReqWh = store.parseValidWarehouse(requestedWh);
-          const matched = parsedReqWh && scope.explicitHubs.includes(parsedReqWh)
-            ? parsedReqWh
-            : undefined;
-          resolvedWh = matched || (requestedWh.toLowerCase() === 'all' ? 'All' : scope.explicitHubs[0]);
-        }
-      } else if (scope.wantsSame) {
-        if (ctx.lastExplicitHub) {
-          resolvedWh = ctx.lastExplicitHub;
-        } else {
+          ctx.onHubClarificationNeeded?.(knownSku || undefined);
           return {
             found: false,
             needsHub: true,
-            message: `No prior hub is set to reuse. Ask "Entha hub? Chennai, Delhi, illa Pune?" and wait.${langSuffix}`,
+            pendingSku: knownSku || undefined,
+            message: knownSku
+              ? `Multiple hubs were mentioned. Ask exactly: "${knownSku} ku entha hub? Chennai, Delhi, illa Pune?" and wait.`
+              : `Multiple hubs were mentioned. Ask "Entha hub? Chennai, Delhi, illa Pune?" and wait.${langSuffix}`,
           };
         }
-      } else if (scope.wantsAll) {
-        resolvedWh = 'All';
       } else if (scope.unsupportedCity) {
         resolvedWh = scope.unsupportedCity;
-      } else {
-        const parsedArgWh = !utteranceNorm.normalizedText.trim()
-          ? store.parseValidWarehouse(requestedWh)
-          : null;
-        if (parsedArgWh) {
-          resolvedWh = parsedArgWh;
-          ctx.onExplicitHubUsed?.(parsedArgWh);
+      } else if (scope.wantsAll) {
+        resolvedWh = 'All';
+      } else if (scope.wantsSame) {
+        const sameHub = ctx.activeHub || ctx.lastExplicitHub;
+        if (sameHub) {
+          resolvedWh = sameHub;
         } else {
-          const knownSku =
-            store.findValidSku(safeArgs.sku) ||
-            utteranceNorm.skus[0] ||
-            ctx.pendingClarificationSku;
-          if (knownSku) {
-            ctx.onHubClarificationNeeded?.(knownSku);
-            return {
-              found: false,
-              needsHub: true,
-              pendingSku: knownSku,
-              message: `SKU ${knownSku} was understood, but no hub was clearly named. Ask exactly: "${knownSku} ku entha hub? Chennai, Delhi, illa Pune?" and wait.`,
-            };
-          }
+          ctx.onHubClarificationNeeded?.(knownSku || undefined);
           return {
             found: false,
             needsHub: true,
-            message: `No hub was clearly named by the user. Never default or reuse an earlier hub. Ask "Entha hub? Chennai, Delhi, illa Pune?" and wait.${langSuffix}`,
+            pendingSku: knownSku || undefined,
+            message: knownSku
+              ? `No prior hub or active hub is set. Ask exactly: "${knownSku} ku entha hub? Chennai, Delhi, illa Pune?" and wait.`
+              : `No prior hub or active hub is set. Ask "Entha hub? Chennai, Delhi, illa Pune?" and wait.${langSuffix}`,
           };
         }
+      } else if (ctx.activeHub) {
+        resolvedWh = ctx.activeHub;
+        ctx.onExplicitHubUsed?.(ctx.activeHub);
+      } else {
+        ctx.onHubClarificationNeeded?.(knownSku || undefined);
+        if (knownSku) {
+          return {
+            found: false,
+            needsHub: true,
+            pendingSku: knownSku,
+            message: `SKU ${knownSku} was understood, with no ACTIVE HUB and no hub spoken. Ask exactly: "${knownSku} ku entha hub? Chennai, Delhi, illa Pune?" and wait.`,
+          };
+        }
+        return {
+          found: false,
+          needsHub: true,
+          message: `No ACTIVE HUB is selected and no hub was clearly named. Never default or guess. Ask "Entha hub? Chennai, Delhi, illa Pune?" and wait.${langSuffix}`,
+        };
       }
 
       const rawSkuArg = typeof safeArgs.sku === 'string' ? safeArgs.sku : undefined;
@@ -506,6 +539,9 @@ export async function executeToolCall(
         ctx.pendingClarificationSku ||
         rawSkuArg;
 
+      if (resolvedWh === 'Chennai' || resolvedWh === 'Delhi' || resolvedWh === 'Pune') {
+        ctx.onHubUsed?.(resolvedWh);
+      }
       if (resolvedWh && !scope.unsupportedCity) {
         ctx.onHubClarificationResolved?.();
       }
@@ -525,9 +561,10 @@ export async function executeToolCall(
       return compactRecords.length > 0
         ? {
             found: true,
+            hubUsed: resolvedWh,
             count: res.records.length,
             records: compactRecords,
-            instruction: `Start your answer by naming the hub and SKU first (e.g. "Pune la SKU-104...").${langSuffix}`,
+            instruction: `Start your answer by naming the hub and SKU first (e.g. "${resolvedWh === 'All' ? 'Chennai/Delhi/Pune' : resolvedWh} la ${skuArg || 'SKU'}...").${langSuffix}`,
           }
         : { found: false, error: res.note || 'No matching forecast records found.', message: res.note || 'No matching forecast records found.' };
     }
@@ -543,15 +580,61 @@ export async function executeToolCall(
     }
 
     if (name === 'get_tickets') {
-      const rawWh = typeof safeArgs.warehouse === 'string' ? safeArgs.warehouse : undefined;
-      const normalizedWhArg =
-        rawWh && rawWh.trim().toLowerCase() !== 'all'
-          ? store.parseValidWarehouse(rawWh) || rawWh
-          : rawWh || (utteranceNorm.hubs.length === 1 ? utteranceNorm.hubs[0] : undefined);
+      const scope = extractHubScope(utteranceNorm.normalizedText);
+      const rawWh = typeof safeArgs.warehouse === 'string' ? safeArgs.warehouse.trim() : '';
       const statusArg = typeof safeArgs.status === 'string' ? safeArgs.status : undefined;
       const ticketIdArg = typeof safeArgs.ticket_id === 'string' ? safeArgs.ticket_id : undefined;
-      const res = store.lookupTickets(normalizedWhArg, statusArg, ticketIdArg);
+
+      let resolvedWh: string | undefined;
+      if (ticketIdArg) {
+        resolvedWh = undefined;
+      } else if (scope.explicitHubs.length === 1) {
+        resolvedWh = scope.explicitHubs[0];
+        ctx.onHubDetected?.(scope.explicitHubs[0]);
+        ctx.onExplicitHubUsed?.(scope.explicitHubs[0]);
+      } else if (scope.explicitHubs.length > 1) {
+        const parsedReqWh = store.parseValidWarehouse(rawWh);
+        const matched =
+          parsedReqWh && scope.explicitHubs.includes(parsedReqWh) ? parsedReqWh : undefined;
+        if (matched) {
+          resolvedWh = matched;
+        } else if (rawWh.toLowerCase() === 'all') {
+          resolvedWh = 'All';
+        } else {
+          ctx.onHubClarificationNeeded?.(undefined);
+          return {
+            found: false,
+            needsHub: true,
+            message: 'Ask "Entha hub? Chennai, Delhi, illa Pune?" and wait.',
+          };
+        }
+      } else if (scope.unsupportedCity) {
+        resolvedWh = scope.unsupportedCity;
+      } else if (scope.wantsAll || rawWh.toLowerCase() === 'all' && scope.wantsAll) {
+        resolvedWh = 'All';
+      } else if (ctx.activeHub) {
+        resolvedWh = ctx.activeHub;
+        ctx.onExplicitHubUsed?.(ctx.activeHub);
+      } else {
+        ctx.onHubClarificationNeeded?.(undefined);
+        return {
+          found: false,
+          needsHub: true,
+          message:
+            'No ACTIVE HUB is selected and no hub was clearly named. Never default to any hub. Ask "Entha hub? Chennai, Delhi, illa Pune?" and wait.',
+        };
+      }
+
+      const res = store.lookupTickets(resolvedWh, statusArg, ticketIdArg);
       mergeSources(ctx.collectedSources, res.sources);
+
+      if (resolvedWh === 'Chennai' || resolvedWh === 'Delhi' || resolvedWh === 'Pune') {
+        ctx.onHubUsed?.(resolvedWh);
+        ctx.onHubClarificationResolved?.();
+      } else if (ticketIdArg && res.records.length === 1) {
+        ctx.onHubUsed?.(res.records[0].warehouse);
+      }
+
       const compactTickets = res.records.slice(0, 6).map((t) => ({
         id: t.id,
         warehouse: t.warehouse,
@@ -562,7 +645,7 @@ export async function executeToolCall(
         notes: t.notes,
       }));
       return compactTickets.length > 0
-        ? { found: true, count: res.records.length, tickets: compactTickets }
+        ? { found: true, hubUsed: resolvedWh || compactTickets[0].warehouse, count: res.records.length, tickets: compactTickets }
         : { found: false, error: res.note || 'No matching tickets found.', message: res.note || 'No matching tickets found.' };
     }
 
@@ -581,7 +664,46 @@ export async function executeToolCall(
     ];
 
     if (actionNames.includes(name as ActionType)) {
-      const validation = store.validateActionArgs(name as ActionType, safeArgs);
+      const effectiveArgs: Record<string, unknown> = { ...safeArgs };
+
+      if (name === 'raise_purchase_order' || name === 'create_ticket') {
+        if (utteranceNorm.hubs.length === 1) {
+          effectiveArgs.warehouse = utteranceNorm.hubs[0];
+          ctx.onHubDetected?.(utteranceNorm.hubs[0]);
+        } else if (utteranceNorm.hubs.length === 0) {
+          if (ctx.activeHub) {
+            effectiveArgs.warehouse = ctx.activeHub;
+          } else {
+            ctx.onHubClarificationNeeded?.(utteranceNorm.skus[0]);
+            return {
+              status: 'NEEDS_HUB',
+              needsHub: true,
+              message:
+                'No ACTIVE HUB is selected and no hub was clearly named. Ask "Entha hub? Chennai, Delhi, illa Pune?" and wait.',
+            };
+          }
+        }
+      } else if (name === 'create_stock_transfer') {
+        if (utteranceNorm.hubs.length === 0 && !ctx.activeHub) {
+          ctx.onHubClarificationNeeded?.(utteranceNorm.skus[0]);
+          return {
+            status: 'NEEDS_HUB',
+            needsHub: true,
+            message:
+              'No ACTIVE HUB or transfer hubs were named. Ask "Entha hub? Chennai, Delhi, illa Pune?" and wait.',
+          };
+        }
+        if (utteranceNorm.hubs.length === 1) {
+          ctx.onHubDetected?.(utteranceNorm.hubs[0]);
+          if (ctx.activeHub && ctx.activeHub !== utteranceNorm.hubs[0]) {
+            if (!store.parseValidWarehouse(effectiveArgs.to)) {
+              effectiveArgs.to = ctx.activeHub;
+            }
+          }
+        }
+      }
+
+      const validation = store.validateActionArgs(name as ActionType, effectiveArgs);
       if (!validation.ok) {
         return {
           status: 'INVALID_INPUT',
@@ -589,6 +711,13 @@ export async function executeToolCall(
           instruction:
             'Explain this validation error clearly to the manager in their language (Roman script if Tanglish/Hinglish) and ask for valid Chennai/Delhi/Pune hub, existing SKU, or valid quantity. Do NOT invent values.',
         };
+      }
+
+      const actionHub = store.parseValidWarehouse(
+        validation.cleanParams.warehouse ?? validation.cleanParams.to ?? validation.cleanParams.from
+      );
+      if (actionHub) {
+        ctx.onHubUsed?.(actionHub);
       }
 
       const staged = store.stagePendingAction(
@@ -656,10 +785,12 @@ export async function executeToolCall(
 
 export interface LiveSessionHandlers {
   onAudio: (base64Pcm24k: string) => void;
-  onInputTranscript: (text: string, normalizedLabel?: string) => void;
+  onInputTranscript: (text: string, normalizedLabel?: string, detectedHub?: Warehouse) => void;
   onOutputTranscript: (text: string) => void;
   onSources: (sources: SourceReference[]) => void;
-  onHubClarification: (sku: string) => void;
+  onHubDetected: (hub: Warehouse) => void;
+  onHubUsed: (hub: Warehouse) => void;
+  onHubClarification: (sku?: string, query?: string) => void;
   onPendingAction: (action: PendingAction) => void;
   onActionResolved: (action: PendingAction) => void;
   onInterrupted: () => void;
@@ -672,6 +803,7 @@ export async function createLiveSession(
   voiceName: AgentVoice,
   speechLanguageCode: SpeechLanguageCode,
   replyLanguage: ReplyLanguage,
+  initialActiveHub: Warehouse | null,
   handlers: LiveSessionHandlers
 ) {
   const ai = getAiClient();
@@ -679,12 +811,39 @@ export async function createLiveSession(
   let currentTurnOutputText = '';
   let currentTurnSources: SourceReference[] = [];
   let awaitingToolResponse = false;
+  let activeHub: Warehouse | null = initialActiveHub ?? null;
   let lastExplicitHub: HubName | undefined;
   let pendingClarificationSku: string | undefined;
-  let emittedHubClarificationThisTurn: string | undefined;
+  let pendingClarificationQuery: string | undefined;
+  let emittedHubClarificationThisTurn = false;
+  let emittedClarifySkuThisTurn: string | undefined;
+  let turnHubDetected: Warehouse | null = null;
+  let turnHubUsed: Warehouse | null = null;
   let rejectedLanguageThisTurn = false;
   let currentReplyLanguage: ReplyLanguage = replyLanguage || 'Tanglish';
   let closed = false;
+
+  const pushSystemInstructionUpdate = (
+    liveSess: Awaited<ReturnType<typeof ai.live.connect>> | null
+  ) => {
+    if (!liveSess || closed) return;
+    const nextInstruction = buildSystemInstruction(currentReplyLanguage, activeHub);
+    try {
+      liveSess.sendContextUpdate({ systemInstruction: nextInstruction });
+    } catch {
+      try {
+        const hubNotice = activeHub
+          ? `ACTIVE HUB = ${activeHub}. Use this hub unless the user clearly says a different hub name.`
+          : `ACTIVE HUB = NONE. Never default to Chennai, Delhi, or Pune.`;
+        liveSess.sendClientContent({
+          turns: [{ role: 'user', parts: [{ text: hubNotice }] }],
+          turnComplete: false,
+        });
+      } catch {
+        // Ignore if closing
+      }
+    }
+  };
 
   const connectWithConfig = async (useCustomVocab: boolean) => {
     let setupDone = false;
@@ -715,7 +874,7 @@ export async function createLiveSession(
               : {},
             outputAudioTranscription: {},
             tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
-            systemInstruction: buildSystemInstruction(currentReplyLanguage),
+            systemInstruction: buildSystemInstruction(currentReplyLanguage, activeHub),
           },
           callbacks: {
             onopen: () => {
@@ -736,6 +895,15 @@ export async function createLiveSession(
                   const chunk = content.inputTranscription.text;
                   currentTurnUtterance = `${currentTurnUtterance}${chunk}`;
                   const norm = normalizeTranscript(currentTurnUtterance);
+                  const detectedHub = norm.hubs.length === 1 ? norm.hubs[0] : undefined;
+                  if (detectedHub) {
+                    turnHubDetected = detectedHub;
+                    if (activeHub !== detectedHub) {
+                      activeHub = detectedHub;
+                      handlers.onHubDetected(detectedHub);
+                      pushSystemInstructionUpdate(s);
+                    }
+                  }
                   const effectiveSkus =
                     norm.skus.length > 0
                       ? norm.skus
@@ -750,7 +918,7 @@ export async function createLiveSession(
                   ) {
                     rejectedLanguageThisTurn = true;
                   }
-                  handlers.onInputTranscript(chunk, normalizedLabel);
+                  handlers.onInputTranscript(chunk, normalizedLabel, detectedHub);
                 }
 
                 if (content?.outputTranscription?.text) {
@@ -771,7 +939,8 @@ export async function createLiveSession(
                   awaitingToolResponse = false;
                   currentTurnOutputText = '';
                   currentTurnSources = [];
-                  emittedHubClarificationThisTurn = undefined;
+                  emittedHubClarificationThisTurn = false;
+                  emittedClarifySkuThisTurn = undefined;
                   handlers.onInterrupted();
                 }
 
@@ -796,12 +965,15 @@ export async function createLiveSession(
                   }
 
                   const needsTranscriptFlush = message.toolCall.functionCalls.some(
-                    (c) => c.name === 'confirm_pending_action' || c.name === 'get_forecast'
+                    (c) =>
+                      c.name === 'confirm_pending_action' ||
+                      c.name === 'get_forecast' ||
+                      c.name === 'get_tickets'
                   );
                   if (needsTranscriptFlush && !currentTurnUtterance.trim()) {
-                    // Allow brief transcription flush before enforcing hub/confirmation check
                     await new Promise((r) => setTimeout(r, 120));
                   }
+
                   for (const call of message.toolCall.functionCalls) {
                     const callName = call.name || '';
                     const callArgs = (call.args as Record<string, unknown>) || {};
@@ -810,18 +982,36 @@ export async function createLiveSession(
                       collectedSources: currentTurnSources,
                       allowActions: true,
                       replyLanguage: currentReplyLanguage,
+                      activeHub,
                       lastExplicitHub,
                       pendingClarificationSku,
                       onExplicitHubUsed: (hub) => {
                         lastExplicitHub = hub;
                       },
+                      onHubDetected: (hub) => {
+                        turnHubDetected = hub;
+                        if (activeHub !== hub) {
+                          activeHub = hub;
+                          handlers.onHubDetected(hub);
+                        }
+                      },
+                      onHubUsed: (hub) => {
+                        turnHubUsed = hub;
+                        handlers.onHubUsed(hub);
+                      },
                       onHubClarificationNeeded: (sku) => {
+                        emittedHubClarificationThisTurn = true;
+                        emittedClarifySkuThisTurn = sku;
                         pendingClarificationSku = sku;
-                        emittedHubClarificationThisTurn = sku;
+                        if (!sku && currentTurnUtterance.trim()) {
+                          pendingClarificationQuery = currentTurnUtterance.trim();
+                        }
                       },
                       onHubClarificationResolved: () => {
                         pendingClarificationSku = undefined;
-                        emittedHubClarificationThisTurn = undefined;
+                        pendingClarificationQuery = undefined;
+                        emittedHubClarificationThisTurn = false;
+                        emittedClarifySkuThisTurn = undefined;
                       },
                       onPendingAction: handlers.onPendingAction,
                       onActionResolved: handlers.onActionResolved,
@@ -839,22 +1029,33 @@ export async function createLiveSession(
                 if (content?.turnComplete && !awaitingToolResponse) {
                   const turnNorm = normalizeTranscript(currentTurnUtterance);
                   const turnScope = extractHubScope(turnNorm.normalizedText);
-                  const looksLikeClarify =
-                    Boolean(emittedHubClarificationThisTurn) ||
-                    (turnNorm.skus.length > 0 &&
-                      turnScope.explicitHubs.length === 0 &&
-                      !turnScope.wantsAll &&
-                      !(turnScope.wantsSame && lastExplicitHub) &&
-                      !turnScope.unsupportedCity &&
-                      !/\b(sop|tkt-\d+|ticket)\b/i.test(turnNorm.normalizedText));
+                  const asksHubInText = /\b(entha hub|kaunsa hub|which hub)\b/i.test(
+                    currentTurnOutputText
+                  );
+                  const missingHubQuery =
+                    !activeHub &&
+                    turnScope.explicitHubs.length === 0 &&
+                    !turnScope.wantsAll &&
+                    !turnScope.unsupportedCity &&
+                    !/\b(sop|tkt-\d+)\b/i.test(turnNorm.normalizedText) &&
+                    (turnNorm.skus.length > 0 || asksHubInText);
+
+                  const looksLikeClarify = emittedHubClarificationThisTurn || missingHubQuery;
 
                   if (looksLikeClarify) {
-                    const clarifySku = emittedHubClarificationThisTurn || turnNorm.skus[0];
+                    const clarifySku = emittedClarifySkuThisTurn || turnNorm.skus[0];
                     if (clarifySku) {
                       pendingClarificationSku = clarifySku;
-                      handlers.onHubClarification(clarifySku);
+                    } else if (currentTurnUtterance.trim()) {
+                      pendingClarificationQuery = currentTurnUtterance.trim();
                     }
+                    turnHubUsed = null;
+                    handlers.onHubClarification(clarifySku, pendingClarificationQuery);
                   } else {
+                    if (!turnHubUsed && activeHub) {
+                      turnHubUsed = activeHub;
+                      handlers.onHubUsed(activeHub);
+                    }
                     const outputSupported =
                       currentReplyLanguage !== 'Auto' ||
                       isSupportedLanguageTranscript(currentTurnOutputText);
@@ -866,7 +1067,19 @@ export async function createLiveSession(
                     }
                   }
 
-                  emittedHubClarificationThisTurn = undefined;
+                  console.log(
+                    '[Chatter Live Turn]',
+                    JSON.stringify({
+                      rawTranscript: currentTurnUtterance.trim(),
+                      hubDetected: turnHubDetected,
+                      hubUsed: turnHubUsed,
+                    })
+                  );
+
+                  emittedHubClarificationThisTurn = false;
+                  emittedClarifySkuThisTurn = undefined;
+                  turnHubDetected = null;
+                  turnHubUsed = null;
                   rejectedLanguageThisTurn = false;
                   currentTurnSources = [];
                   currentTurnOutputText = '';
@@ -940,17 +1153,52 @@ export async function createLiveSession(
         // Ignore send errors if session already closed
       }
     },
-    sendText: (text: string, explicitPendingSku?: string) => {
+    endAudioStream: () => {
       if (closed) return;
       try {
+        session.sendRealtimeInput({ audioStreamEnd: true });
+      } catch {
+        // Ignore if closing
+      }
+    },
+    setActiveHub: (hub: Warehouse | null) => {
+      if (closed) return;
+      activeHub = hub;
+      pushSystemInstructionUpdate(session);
+    },
+    sendText: (
+      text: string,
+      explicitPendingSku?: string,
+      explicitPendingQuery?: string,
+      explicitActiveHub?: Warehouse | null
+    ) => {
+      if (closed) return;
+      try {
+        if (explicitActiveHub !== undefined) {
+          activeHub = explicitActiveHub;
+        }
         const norm = normalizeTranscript(text);
+        if (norm.hubs.length === 1) {
+          turnHubDetected = norm.hubs[0];
+          if (activeHub !== norm.hubs[0]) {
+            activeHub = norm.hubs[0];
+            handlers.onHubDetected(norm.hubs[0]);
+          }
+        }
+        pushSystemInstructionUpdate(session);
+
         const activeSku = explicitPendingSku || pendingClarificationSku;
+        const activeQuery = explicitPendingQuery || pendingClarificationQuery;
         let outbound = norm.normalizedText || text;
 
         if (activeSku && norm.hubs.length > 0 && norm.skus.length === 0) {
           pendingClarificationSku = activeSku;
           currentTurnUtterance = `${outbound} ${activeSku}`;
-          outbound = `${outbound} (Context: the manager selected hub ${norm.hubs[0]} for ${activeSku}. Call get_forecast(sku="${activeSku}", warehouse="${norm.hubs[0]}") immediately and answer straight away.)`;
+          outbound = `${outbound} (Context: ACTIVE HUB is ${norm.hubs[0]} for ${activeSku}. Call get_forecast(sku="${activeSku}", warehouse="${norm.hubs[0]}") immediately and answer straight away.)`;
+        } else if (activeQuery && norm.hubs.length > 0 && norm.skus.length === 0) {
+          pendingClarificationQuery = undefined;
+          currentTurnUtterance = `${activeQuery} ${norm.hubs[0]}`;
+          outbound = `${activeQuery} (ACTIVE HUB = ${norm.hubs[0]}. Answer for ${norm.hubs[0]} straight away.)`;
         } else {
           currentTurnUtterance = outbound;
         }
@@ -970,20 +1218,9 @@ export async function createLiveSession(
     },
     setReplyLanguage: (lang: ReplyLanguage) => {
       if (closed) return;
-      try {
-        currentReplyLanguage = lang;
-        rejectedLanguageThisTurn = false;
-        const lockText = buildReplyLanguageLock(lang);
-        const msg = lockText
-          ? lockText
-          : 'REPLY LANGUAGE IS NOW SET TO Auto. Reply in the SAME language mix the user speaks (Tanglish, Hinglish, Tamil, Hindi, or English).';
-        session.sendClientContent({
-          turns: [{ role: 'user', parts: [{ text: msg }] }],
-          turnComplete: false,
-        });
-      } catch {
-        // Ignore if session closing
-      }
+      currentReplyLanguage = lang;
+      rejectedLanguageThisTurn = false;
+      pushSystemInstructionUpdate(session);
     },
     notifyActionResolved: (action: PendingAction) => {
       if (closed) return;
@@ -1093,7 +1330,9 @@ export async function runTextAgentTurn(
   options: {
     allowActions?: boolean;
     replyLanguage?: ReplyLanguage;
+    activeHub?: Warehouse | null;
     pendingSku?: string;
+    pendingQuery?: string;
     fromChip?: boolean;
   } = {}
 ): Promise<{
@@ -1101,8 +1340,11 @@ export async function runTextAgentTurn(
   toolsCalled: string[];
   sources: SourceReference[];
   normalizedQuery?: string;
+  hubDetected?: Warehouse;
+  hubUsed?: Warehouse;
   hubChoices?: Warehouse[];
   hubPromptSku?: string;
+  hubPromptQuery?: string;
   pendingAction?: PendingAction;
   resolvedAction?: PendingAction;
   latencyMs: number;
@@ -1118,21 +1360,45 @@ export async function runTextAgentTurn(
   const normalizedPrompt = norm.normalizedText || prompt;
   const scope = extractHubScope(normalizedPrompt);
 
+  const hubDetected: Warehouse | undefined = norm.hubs.length === 1 ? norm.hubs[0] : undefined;
+  const effectiveActiveHub: Warehouse | null = hubDetected ?? options.activeHub ?? null;
+
   const priorClarificationSku =
     options.pendingSku || (options.allowActions ? store.getLastTextClarificationSku() : undefined);
+  const priorClarificationQuery =
+    options.pendingQuery || (options.allowActions ? store.getLastTextClarificationQuery() : undefined);
+
   const carriedSku =
-    priorClarificationSku && norm.hubs.length > 0 && norm.skus.length === 0
+    priorClarificationSku && norm.hubs.length === 1 && norm.skus.length === 0
       ? priorClarificationSku
       : undefined;
+  const carriedQuery =
+    !carriedSku && priorClarificationQuery && norm.hubs.length === 1 && norm.skus.length === 0
+      ? priorClarificationQuery
+      : undefined;
+
   const displaySkus = norm.skus.length > 0 ? norm.skus : carriedSku ? [carriedSku] : [];
   const normalizedQuery = formatNormalizedLabel(norm.hubs, displaySkus);
 
+  const logTurn = (used?: Warehouse) => {
+    console.log(
+      '[Chatter Text Turn]',
+      JSON.stringify({
+        rawTranscript: prompt,
+        hubDetected: norm.hubs.length > 0 ? norm.hubs.join(', ') : null,
+        hubUsed: used || null,
+      })
+    );
+  };
+
   if (effectiveReplyLang === 'Auto' && !isSupportedLanguageTranscript(normalizedPrompt)) {
+    logTurn(undefined);
     return {
       answer: 'Sorry, clear-aa kekkala, once more sollunga',
       toolsCalled: [],
       sources: [],
       normalizedQuery,
+      hubDetected,
       latencyMs: Date.now() - startedAt,
       promptTokens: 0,
       candidatesTokens: 0,
@@ -1141,40 +1407,64 @@ export async function runTextAgentTurn(
     };
   }
 
-  if (options.allowActions && !options.fromChip && !carriedSku && isLowConfidenceInput(normalizedPrompt)) {
-    return {
-      answer: 'Sorry, clear-aa kekkala, once more sollunga',
-      toolsCalled: [],
-      sources: [],
-      normalizedQuery,
-      latencyMs: Date.now() - startedAt,
-      promptTokens: 0,
-      candidatesTokens: 0,
-      totalTokens: 0,
-      estimatedCostUsd: 0,
-    };
-  }
-
-  // Rule 3: If SKU was understood without any hub (and not SOP/ticket/all/same/unsupported city), ask hub with 3 tappable chips
   if (
-    norm.skus.length > 0 &&
+    options.allowActions &&
+    !options.fromChip &&
+    !carriedSku &&
+    !carriedQuery &&
+    isLowConfidenceInput(normalizedPrompt)
+  ) {
+    logTurn(undefined);
+    return {
+      answer: 'Sorry, clear-aa kekkala, once more sollunga',
+      toolsCalled: [],
+      sources: [],
+      normalizedQuery,
+      hubDetected,
+      latencyMs: Date.now() - startedAt,
+      promptTokens: 0,
+      candidatesTokens: 0,
+      totalTokens: 0,
+      estimatedCostUsd: 0,
+    };
+  }
+
+  // Requirement 4: If NO active hub pill is selected and NO hub was heard, ask with the 3 hub chips
+  const needsHubClarification =
     scope.explicitHubs.length === 0 &&
+    !effectiveActiveHub &&
     !scope.wantsAll &&
     !scope.wantsSame &&
     !scope.unsupportedCity &&
-    !/\b(sop|tkt-\d+|ticket)\b/i.test(normalizedPrompt)
-  ) {
+    !/\b(sop-\d+|sop|tkt-\d+)\b/i.test(normalizedPrompt) &&
+    (norm.skus.length > 0 ||
+      (Boolean(options.allowActions) &&
+        /\b(stock|forecast|ticket|tickets|open|escalated|resolved|in progress|transfer|po|order|conveyor|scanner|truck|belt|pallet|evlo|kitna|irukku|batao|status|check|show)\b/i.test(
+          normalizedPrompt
+        )));
+
+  if (needsHubClarification) {
     const clarifySku = norm.skus[0];
     if (options.allowActions) {
-      store.setLastTextClarificationSku(clarifySku);
+      if (clarifySku) {
+        store.setLastTextClarificationSku(clarifySku);
+        store.setLastTextClarificationQuery(undefined);
+      } else {
+        store.setLastTextClarificationSku(undefined);
+        store.setLastTextClarificationQuery(normalizedPrompt);
+      }
     }
+    logTurn(undefined);
     return {
-      answer: `${clarifySku} ku entha hub? Chennai, Delhi, illa Pune?`,
+      answer: clarifySku
+        ? `${clarifySku} ku entha hub? Chennai, Delhi, illa Pune?`
+        : 'Entha hub? Chennai, Delhi, illa Pune?',
       toolsCalled: [],
       sources: [],
       normalizedQuery,
       hubChoices: ['Chennai', 'Delhi', 'Pune'],
       hubPromptSku: clarifySku,
+      hubPromptQuery: clarifySku ? undefined : normalizedPrompt,
       latencyMs: Date.now() - startedAt,
       promptTokens: 0,
       candidatesTokens: 0,
@@ -1189,6 +1479,8 @@ export async function runTextAgentTurn(
   let resolvedAction: PendingAction | undefined;
   let lastExplicitHub: HubName | undefined;
   let hubPromptSku: string | undefined;
+  let hubPromptQuery: string | undefined;
+  let hubUsed: Warehouse | undefined;
 
   let promptTokens = 0;
   let candidatesTokens = 0;
@@ -1196,22 +1488,27 @@ export async function runTextAgentTurn(
   let modelPrompt = normalizedPrompt;
   let effectiveUtterance = normalizedPrompt;
 
-  // Rule 3 & 4: Follow-up hub reply or chip tap keeps previous SKU and answers straight away
-  if (carriedSku && norm.hubs.length > 0) {
+  // Follow-up hub reply or chip tap keeps previous SKU or previous query and answers straight away
+  if (carriedSku && norm.hubs.length === 1) {
     const chosenHub = norm.hubs[0];
+    hubUsed = chosenHub;
     if (options.allowActions) {
       store.setLastTextClarificationSku(undefined);
+      store.setLastTextClarificationQuery(undefined);
     }
     const preFetched = store.lookupForecast(carriedSku, chosenHub);
     if (preFetched.records.length > 0) {
       mergeSources(collectedSources, preFetched.sources);
       toolsCalled.push('get_forecast');
       if (options.fromChip) {
+        logTurn(chosenHub);
         return {
           answer: formatInstantForecastReply(preFetched.records[0], effectiveReplyLang),
           toolsCalled,
           sources: preFetched.sources.slice(0, 3),
           normalizedQuery,
+          hubDetected: chosenHub,
+          hubUsed: chosenHub,
           latencyMs: Date.now() - startedAt,
           promptTokens: 0,
           candidatesTokens: 0,
@@ -1224,14 +1521,24 @@ export async function runTextAgentTurn(
         preFetched.records[0]
       )}`;
     }
-  } else if (options.allowActions && norm.hubs.length > 0 && norm.skus.length > 0) {
+  } else if (carriedQuery && norm.hubs.length === 1) {
+    const chosenHub = norm.hubs[0];
+    hubUsed = chosenHub;
+    if (options.allowActions) {
+      store.setLastTextClarificationSku(undefined);
+      store.setLastTextClarificationQuery(undefined);
+    }
+    effectiveUtterance = `${carriedQuery} ${chosenHub}`;
+    modelPrompt = `${carriedQuery} (ACTIVE HUB = ${chosenHub}. Use ${chosenHub} and answer straight away without asking again.)`;
+  } else if (options.allowActions && (norm.hubs.length > 0 || norm.skus.length > 0)) {
     store.setLastTextClarificationSku(undefined);
+    store.setLastTextClarificationQuery(undefined);
   }
 
   const ai = getAiClient();
   const contents: Content[] = [{ role: 'user', parts: [{ text: modelPrompt }] }];
   const toolDeclarations = options.allowActions ? TOOL_DECLARATIONS : LOOKUP_TOOL_DECLARATIONS;
-  const systemInstruction = buildSystemInstruction(effectiveReplyLang);
+  const systemInstruction = buildSystemInstruction(effectiveReplyLang, effectiveActiveHub);
 
   let finalAnswer = '';
 
@@ -1266,21 +1573,31 @@ export async function runTextAgentTurn(
             collectedSources,
             allowActions: Boolean(options.allowActions),
             replyLanguage: effectiveReplyLang,
+            activeHub: effectiveActiveHub,
             lastExplicitHub,
             pendingClarificationSku: carriedSku,
             onExplicitHubUsed: (hub) => {
               lastExplicitHub = hub;
             },
+            onHubUsed: (hub) => {
+              hubUsed = hub;
+            },
             onHubClarificationNeeded: (sku) => {
               hubPromptSku = sku;
+              if (!sku) {
+                hubPromptQuery = effectiveUtterance;
+              }
               if (options.allowActions) {
                 store.setLastTextClarificationSku(sku);
+                store.setLastTextClarificationQuery(sku ? undefined : effectiveUtterance);
               }
             },
             onHubClarificationResolved: () => {
               hubPromptSku = undefined;
+              hubPromptQuery = undefined;
               if (options.allowActions) {
                 store.setLastTextClarificationSku(undefined);
+                store.setLastTextClarificationQuery(undefined);
               }
             },
             onPendingAction: (act) => {
@@ -1331,7 +1648,16 @@ export async function runTextAgentTurn(
     }
   }
 
-  const citedSources = hubPromptSku ? [] : selectCitedSources(finalAnswer, collectedSources);
+  const askingClarification = Boolean(hubPromptSku || hubPromptQuery);
+  const citedSources = askingClarification
+    ? []
+    : selectCitedSources(finalAnswer, collectedSources);
+  if (!askingClarification && !hubUsed && effectiveActiveHub && !scope.wantsAll && !scope.unsupportedCity) {
+    hubUsed = effectiveActiveHub;
+  }
+
+  logTurn(askingClarification ? undefined : hubUsed);
+
   const latencyMs = Date.now() - startedAt;
   const totalTokens = promptTokens + candidatesTokens;
 
@@ -1340,8 +1666,11 @@ export async function runTextAgentTurn(
     toolsCalled,
     sources: citedSources,
     normalizedQuery,
-    hubChoices: hubPromptSku ? ['Chennai', 'Delhi', 'Pune'] : undefined,
+    hubDetected,
+    hubUsed: askingClarification ? undefined : hubUsed,
+    hubChoices: askingClarification ? ['Chennai', 'Delhi', 'Pune'] : undefined,
     hubPromptSku,
+    hubPromptQuery,
     pendingAction,
     resolvedAction,
     latencyMs,

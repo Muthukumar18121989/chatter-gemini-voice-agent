@@ -1,3 +1,4 @@
+import type { RefObject } from 'react';
 import { Loader2, Mic, Volume2, Waves } from 'lucide-react';
 import { motion } from 'motion/react';
 
@@ -6,13 +7,16 @@ export type VoiceState = 'idle' | 'connecting' | 'listening' | 'thinking' | 'spe
 interface VoiceOrbProps {
   voiceState: VoiceState;
   micLevel: number;
-  onTap: () => void;
+  isSessionConnected?: boolean;
+  onPressStart: () => void;
+  onPressEnd: () => void;
+  buttonRef?: RefObject<HTMLButtonElement | null>;
 }
 
 const STATE_COPY: Record<VoiceState, { label: string; sub: string }> = {
   idle: {
-    label: 'Tap Orb to Start',
-    sub: 'English · Tamil · Hindi · Tanglish · Hinglish',
+    label: 'Hold Orb or Space',
+    sub: 'Hold to speak · Release to send',
   },
   connecting: {
     label: 'Connecting...',
@@ -20,7 +24,7 @@ const STATE_COPY: Record<VoiceState, { label: string; sub: string }> = {
   },
   listening: {
     label: 'Listening',
-    sub: 'Speak naturally — tap orb anytime to end session',
+    sub: 'Release orb or Space to send',
   },
   thinking: {
     label: 'Thinking',
@@ -28,7 +32,7 @@ const STATE_COPY: Record<VoiceState, { label: string; sub: string }> = {
   },
   speaking: {
     label: 'Speaking',
-    sub: 'Speak anytime to interrupt (barge-in)',
+    sub: 'Hold orb or Space to interrupt',
   },
 };
 
@@ -37,8 +41,18 @@ const WAVEFORM_WEIGHTS = [
   0.92, 1.0, 0.96, 0.88, 0.72, 0.56, 0.42, 0.28,
 ];
 
-export function VoiceOrb({ voiceState, micLevel, onTap }: VoiceOrbProps) {
-  const meta = STATE_COPY[voiceState];
+export function VoiceOrb({
+  voiceState,
+  micLevel,
+  isSessionConnected = false,
+  onPressStart,
+  onPressEnd,
+  buttonRef,
+}: VoiceOrbProps) {
+  const meta =
+    voiceState === 'idle' && isSessionConnected
+      ? { label: 'Hold to Talk', sub: 'Hold orb or Space to speak · Release to send' }
+      : STATE_COPY[voiceState];
   const clampedLevel = Math.min(1, Math.max(0, micLevel));
 
   const orbScale =
@@ -129,17 +143,23 @@ export function VoiceOrb({ voiceState, micLevel, onTap }: VoiceOrbProps) {
           />
         )}
 
-        {/* 3D Glass / Plasma Sphere Button */}
+        {/* 3D Glass / Plasma Sphere Button (Push-to-Talk) */}
         <motion.button
+          ref={buttonRef}
           type="button"
-          onClick={onTap}
+          onPointerDown={(e) => {
+            if (e.pointerType === 'mouse' && e.button !== 0) return;
+            e.preventDefault();
+            onPressStart();
+          }}
+          onPointerUp={() => onPressEnd()}
+          onPointerCancel={() => onPressEnd()}
+          onContextMenu={(e) => e.preventDefault()}
           animate={{ scale: orbScale }}
           whileTap={{ scale: 0.95 }}
           transition={{ duration: 0.14, ease: [0.16, 1, 0.3, 1] }}
-          aria-label={
-            voiceState === 'idle' ? 'Start live voice session' : 'Stop live voice session'
-          }
-          className="relative z-10 w-32 h-32 sm:w-36 sm:h-36 rounded-full flex items-center justify-center overflow-hidden cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#22D3EE]/60"
+          aria-label="Hold to speak, release to send"
+          className="relative z-10 w-32 h-32 sm:w-36 sm:h-36 rounded-full flex items-center justify-center overflow-hidden cursor-pointer touch-none select-none focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#22D3EE]/60"
           style={{
             background:
               'radial-gradient(circle at 30% 26%, rgba(255,255,255,0.34) 0%, rgba(124,92,255,0.88) 38%, rgba(34,211,238,0.72) 74%, rgba(10,12,22,0.96) 100%)',

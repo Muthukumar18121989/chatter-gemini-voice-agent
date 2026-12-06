@@ -83,6 +83,7 @@ class WarehouseStore {
   private transferCounter = 4100;
   private poCounter = 7800;
   private lastTextClarificationSku: string | undefined;
+  private lastTextClarificationQuery: string | undefined;
 
   constructor() {
     this.seed();
@@ -126,6 +127,7 @@ class WarehouseStore {
     this.pendingActions.clear();
     this.resolvingActionIds.clear();
     this.lastTextClarificationSku = undefined;
+    this.lastTextClarificationQuery = undefined;
   }
 
   public setLastTextClarificationSku(sku?: string) {
@@ -134,6 +136,14 @@ class WarehouseStore {
 
   public getLastTextClarificationSku(): string | undefined {
     return this.lastTextClarificationSku;
+  }
+
+  public setLastTextClarificationQuery(query?: string) {
+    this.lastTextClarificationQuery = query;
+  }
+
+  public getLastTextClarificationQuery(): string | undefined {
+    return this.lastTextClarificationQuery;
   }
 
   public getSettings(): AppSettings {

@@ -12,7 +12,14 @@ const PORT = Number(process.env.PORT) || 3000;
 const VALID_VOICES: AgentVoice[] = ['Zephyr', 'Kore', 'Puck', 'Charon', 'Fenrir'];
 const VALID_SPEECH_LANGS: SpeechLanguageCode[] = ['en-IN', 'ta-IN', 'hi-IN'];
 const VALID_REPLY_LANGS: ReplyLanguage[] = ['Auto', 'Tanglish', 'Hinglish', 'Tamil', 'Hindi', 'English'];
+const VALID_HUBS: Warehouse[] = ['Chennai', 'Delhi', 'Pune'];
 const VALID_WAREHOUSES: Array<Warehouse | 'All'> = ['All', 'Chennai', 'Delhi', 'Pune'];
+
+function parseValidHub(value: unknown): Warehouse | null {
+  return typeof value === 'string' && VALID_HUBS.includes(value as Warehouse)
+    ? (value as Warehouse)
+    : null;
+}
 
 async function startServer() {
   const app = express();
@@ -138,9 +145,11 @@ async function startServer() {
   // Text Mode Agent Turn (Talk text fallback + verification)
   app.post('/api/chat/text', async (req, res) => {
     try {
-      const { prompt, pendingSku, fromChip } = (req.body || {}) as {
+      const { prompt, pendingSku, pendingQuery, activeHub, fromChip } = (req.body || {}) as {
         prompt?: string;
         pendingSku?: string;
+        pendingQuery?: string;
+        activeHub?: string | null;
         fromChip?: boolean;
       };
       if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
@@ -151,7 +160,9 @@ async function startServer() {
       const result = await runTextAgentTurn(prompt, {
         allowActions: true,
         replyLanguage: settings.replyLanguage,
+        activeHub: parseValidHub(activeHub),
         pendingSku: typeof pendingSku === 'string' ? pendingSku : undefined,
+        pendingQuery: typeof pendingQuery === 'string' ? pendingQuery : undefined,
         fromChip: Boolean(fromChip),
       });
       res.json(result);
@@ -198,9 +209,12 @@ async function startServer() {
     }
   });
 
-  wss.on('connection', async (clientWs: WebSocket) => {
+  wss.on('connection', async (clientWs: WebSocket, request) => {
     let liveSession: Awaited<ReturnType<typeof createLiveSession>> | null = null;
     let isClosing = false;
+
+    const reqUrl = new URL(request.url || '/api/live', 'http://localhost');
+    const initialActiveHub = parseValidHub(reqUrl.searchParams.get('activeHub'));
 
     const safeSend = (payload: unknown) => {
       try {
@@ -218,16 +232,20 @@ async function startServer() {
         settings.voiceName,
         settings.speechLanguageCode,
         settings.replyLanguage,
+        initialActiveHub,
         {
           onAudio: (data) => safeSend({ type: 'audio', data }),
-          onInputTranscript: (text, normalizedLabel) =>
-            safeSend({ type: 'input_transcript', text, normalizedLabel }),
+          onInputTranscript: (text, normalizedLabel, detectedHub) =>
+            safeSend({ type: 'input_transcript', text, normalizedLabel, detectedHub }),
           onOutputTranscript: (text) => safeSend({ type: 'output_transcript', text }),
           onSources: (sources) => safeSend({ type: 'sources', sources }),
-          onHubClarification: (sku) =>
+          onHubDetected: (hub) => safeSend({ type: 'hub_detected', hub }),
+          onHubUsed: (hub) => safeSend({ type: 'hub_used', hub }),
+          onHubClarification: (sku, query) =>
             safeSend({
               type: 'hub_clarification',
               sku,
+              query,
               hubChoices: ['Chennai', 'Delhi', 'Pune'],
             }),
           onPendingAction: (action) => safeSend({ type: 'pending_action', action }),
@@ -270,6 +288,8 @@ async function startServer() {
           audio?: string;
           text?: string;
           pendingSku?: string;
+          pendingQuery?: string;
+          activeHub?: string | null;
           replyLanguage?: string;
           actionId?: string;
           decision?: 'confirm' | 'cancel';
@@ -277,9 +297,16 @@ async function startServer() {
 
         if (msg.type === 'audio' && typeof msg.audio === 'string' && liveSession) {
           liveSession.sendAudio(msg.audio);
+        } else if (msg.type === 'audio_end' && liveSession) {
+          liveSession.endAudioStream();
+        } else if (msg.type === 'set_active_hub') {
+          liveSession?.setActiveHub(parseValidHub(msg.activeHub));
         } else if (msg.type === 'text' && typeof msg.text === 'string' && liveSession) {
           const pendingSku = typeof msg.pendingSku === 'string' ? msg.pendingSku : undefined;
-          liveSession.sendText(msg.text, pendingSku);
+          const pendingQuery = typeof msg.pendingQuery === 'string' ? msg.pendingQuery : undefined;
+          const explicitActiveHub =
+            msg.activeHub !== undefined ? parseValidHub(msg.activeHub) : undefined;
+          liveSession.sendText(msg.text, pendingSku, pendingQuery, explicitActiveHub);
         } else if (msg.type === 'set_reply_language' && typeof msg.replyLanguage === 'string') {
           if (VALID_REPLY_LANGS.includes(msg.replyLanguage as ReplyLanguage)) {
             const lang = msg.replyLanguage as ReplyLanguage;
