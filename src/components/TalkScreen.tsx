@@ -101,6 +101,8 @@ export function TalkScreen({
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
   const [isSessionConnected, setIsSessionConnected] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
+  const [playbackLevel, setPlaybackLevel] = useState(0);
+  const [thinkingLevel, setThinkingLevel] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [turns, setTurns] = useState<TranscriptTurn[]>([]);
@@ -122,6 +124,8 @@ export function TalkScreen({
   const inputCtxRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const outputCtxRef = useRef<AudioContext | null>(null);
+  const outputAnalyserRef = useRef<AnalyserNode | null>(null);
+  const outputAnalyserDataRef = useRef<Float32Array<ArrayBuffer> | null>(null);
   const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const nextStartTimeRef = useRef(0);
 
@@ -246,6 +250,7 @@ export function TalkScreen({
     } else {
       nextStartTimeRef.current = 0;
     }
+    setPlaybackLevel(0);
   }, []);
 
   const updateSelectedHub = useCallback((hub: Warehouse | null, syncSocket = true) => {
@@ -277,6 +282,14 @@ export function TalkScreen({
       inputCtxRef.current.close().catch(() => {});
       inputCtxRef.current = null;
     }
+    try {
+      outputAnalyserRef.current?.disconnect();
+    } catch {
+      // Ignore
+    }
+    outputAnalyserRef.current = null;
+    outputAnalyserDataRef.current = null;
+
     if (outputCtxRef.current) {
       outputCtxRef.current.close().catch(() => {});
       outputCtxRef.current = null;
@@ -307,6 +320,8 @@ export function TalkScreen({
     turnFirstAudioRecordedRef.current = false;
     setIsSessionConnected(false);
     setMicLevel(0);
+    setPlaybackLevel(0);
+    setThinkingLevel(0);
   }, [stopPlayback]);
 
   const clearReconnectTimer = useCallback(() => {
@@ -503,7 +518,11 @@ export function TalkScreen({
 
       const source = ctx.createBufferSource();
       source.buffer = buffer;
-      source.connect(ctx.destination);
+      if (outputAnalyserRef.current) {
+        source.connect(outputAnalyserRef.current);
+      } else {
+        source.connect(ctx.destination);
+      }
 
       const now = ctx.currentTime;
       const startAt = Math.max(now + 0.01, nextStartTimeRef.current);
@@ -603,6 +622,14 @@ export function TalkScreen({
 
         const inputCtx = new AudioContext({ sampleRate: 16000 });
         const outputCtx = new AudioContext({ sampleRate: 24000 });
+        const outputAnalyser = outputCtx.createAnalyser();
+        outputAnalyser.fftSize = 256;
+        outputAnalyser.smoothingTimeConstant = 0.4;
+        outputAnalyser.connect(outputCtx.destination);
+        outputAnalyserRef.current = outputAnalyser;
+        outputAnalyserDataRef.current = new Float32Array(
+          new ArrayBuffer(outputAnalyser.fftSize * 4)
+        );
         inputCtxRef.current = inputCtx;
         outputCtxRef.current = outputCtx;
         nextStartTimeRef.current = outputCtx.currentTime;
@@ -897,6 +924,49 @@ export function TalkScreen({
       window.removeEventListener('online', handleOnline);
     };
   }, [clearReconnectTimer, isSessionConnected]);
+
+  // Feed playback output RMS while Speaking and slow sine (0.15-0.3) while Thinking
+  useEffect(() => {
+    if (voiceState === 'speaking') {
+      setThinkingLevel(0);
+      let rafId = 0;
+      const samplePlayback = () => {
+        const analyser = outputAnalyserRef.current;
+        const data = outputAnalyserDataRef.current;
+        if (analyser && data) {
+          analyser.getFloatTimeDomainData(data);
+          const rms = computeRms(data);
+          setPlaybackLevel(Math.min(1, rms * 5.5));
+        } else {
+          setPlaybackLevel(0);
+        }
+        rafId = requestAnimationFrame(samplePlayback);
+      };
+      rafId = requestAnimationFrame(samplePlayback);
+      return () => {
+        cancelAnimationFrame(rafId);
+        setPlaybackLevel(0);
+      };
+    }
+
+    if (voiceState === 'thinking' || voiceState === 'connecting') {
+      setPlaybackLevel(0);
+      let rafId = 0;
+      const pulseThinking = (t: number) => {
+        const sineLevel = 0.225 + 0.075 * Math.sin(t * 0.003);
+        setThinkingLevel(sineLevel);
+        rafId = requestAnimationFrame(pulseThinking);
+      };
+      rafId = requestAnimationFrame(pulseThinking);
+      return () => {
+        cancelAnimationFrame(rafId);
+        setThinkingLevel(0);
+      };
+    }
+
+    setPlaybackLevel(0);
+    setThinkingLevel(0);
+  }, [voiceState]);
 
   const handlePttStart = useCallback(() => {
     if (!isActiveTabRef.current || isPttActiveRef.current) return;
@@ -1382,13 +1452,22 @@ export function TalkScreen({
   })();
 
   const avgLatencyLabel = avgLatencyMs !== null ? `${avgLatencyMs} ms` : '—';
+  const compactMetaLine = `Hub ${sessionHubLabel} · SKU ${skuInFocus} · ${avgLatencyMs !== null ? `${avgLatencyMs}ms` : '0ms'}`;
+  const orbLevel =
+    voiceState === 'listening'
+      ? micLevel
+      : voiceState === 'speaking'
+        ? playbackLevel
+        : voiceState === 'thinking' || voiceState === 'connecting'
+          ? thinkingLevel
+          : 0;
 
   return (
-    <div className="w-full max-w-7xl mx-auto flex-1 lg:h-[calc(100vh-4rem)] min-h-0 p-3 sm:p-4 lg:p-6 flex flex-col lg:grid lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)] gap-3 sm:gap-4 lg:gap-6 lg:overflow-hidden">
+    <div className="w-full max-w-7xl mx-auto flex-1 lg:min-h-[calc(100dvh-4rem)] min-h-0 p-3 sm:p-4 lg:p-6 flex flex-col lg:grid lg:grid-cols-12 lg:items-stretch gap-3 sm:gap-4 lg:gap-6 lg:overflow-hidden">
       {/* LEFT PANEL (col 1-5): Enterprise Voice Console */}
-      <aside className="lg:col-span-5 glass-card relative z-30 shrink-0 lg:shrink lg:h-full min-h-0 flex flex-col overflow-visible lg:overflow-hidden shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.09)]">
-        {/* 1. Header Bar (56px desktop, exact match to chat header) */}
-        <header className="shrink-0 h-11 lg:h-14 px-4 sm:px-5 border-b border-white/[0.08] flex items-center justify-between gap-3">
+      <aside className="lg:col-span-5 glass-card relative z-30 shrink-0 lg:shrink lg:h-[calc(100dvh-4rem-48px)] lg:min-h-[480px] min-h-0 flex flex-col overflow-visible lg:overflow-hidden shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.09)]">
+        {/* 1. Header Bar (56px desktop, 48px <760px, exact match to chat header) */}
+        <header className="console-header shrink-0 h-11 lg:h-14 px-4 sm:px-5 border-b border-white/[0.08] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <h2 className="text-sm font-semibold tracking-tight text-slate-100 whitespace-nowrap">
               Voice Console
@@ -1475,8 +1554,8 @@ export function TalkScreen({
           </div>
         </header>
 
-        {/* 2. Context Strip (16px horizontal padding, "Active hub" + full-width segmented control) */}
-        <div className="shrink-0 px-3.5 py-2 lg:px-4 lg:py-3 border-b border-white/[0.06] bg-white/[0.015]">
+        {/* 2. Context Strip (16px padding >=760px, 12px padding <760px) */}
+        <div className="console-hub-strip shrink-0 px-3.5 py-2 lg:p-4 border-b border-white/[0.06] bg-white/[0.015]">
           <div className="flex items-center justify-between mb-1 lg:mb-1.5">
             <span className="text-[11px] font-medium text-slate-400">Active hub</span>
             {!selectedHub && (
@@ -1488,7 +1567,7 @@ export function TalkScreen({
           <div
             role="group"
             aria-label="Active hub"
-            className="w-full grid grid-cols-3 gap-1 p-1 rounded-full bg-[#07080C]/60 border border-white/[0.08]"
+            className="console-hub-control w-full grid grid-cols-3 gap-1 p-1 rounded-full bg-[#07080C]/60 border border-white/[0.08]"
           >
             {HUBS.map((hub) => {
               const isSelected = selectedHub === hub;
@@ -1501,7 +1580,7 @@ export function TalkScreen({
                     e.currentTarget.blur();
                     updateSelectedHub(isSelected ? null : hub);
                   }}
-                  className={`relative min-h-[30px] lg:min-h-[34px] px-2 py-1 rounded-full text-xs font-medium transition-colors duration-150 ease-out whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] ${
+                  className={`console-hub-btn relative min-h-[30px] lg:min-h-[34px] px-2 py-1 rounded-full text-xs font-medium transition-colors duration-150 ease-out whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] ${
                     isSelected ? 'text-[#07080C] font-semibold' : 'text-slate-300 hover:text-white'
                   }`}
                 >
@@ -1519,42 +1598,30 @@ export function TalkScreen({
           </div>
         </div>
 
-        {/* 3. Stage (flex-1, 16px gaps, subtle radial spotlight + faint dotted grid, 168px orb + waveform + 2x2 session context card) */}
-        <div className="relative flex-1 min-h-0 px-3.5 py-2 lg:px-5 lg:py-3 flex flex-col items-center justify-between gap-2 lg:gap-4 overflow-y-auto no-scrollbar">
-          {/* Faint dotted grid background */}
-          <div
-            aria-hidden="true"
-            className="absolute inset-0 pointer-events-none"
-            style={{
-              backgroundImage: 'radial-gradient(rgba(255,255,255,0.085) 1px, transparent 1px)',
-              backgroundSize: '20px 20px',
-              maskImage: 'radial-gradient(circle at 50% 42%, black 25%, transparent 82%)',
-              WebkitMaskImage: 'radial-gradient(circle at 50% 42%, black 25%, transparent 82%)',
-            }}
-          />
-          {/* Subtle radial spotlight behind the orb */}
-          <div
-            aria-hidden="true"
-            className="absolute inset-0 pointer-events-none"
-            style={{
-              background:
-                'radial-gradient(circle at 50% 40%, rgba(124,92,255,0.14) 0%, rgba(34,211,238,0.07) 36%, transparent 70%)',
-            }}
-          />
-
-          <div className="relative z-10 flex-1 min-h-0 flex flex-col items-center justify-center w-full">
+        {/* 3. Stage (strict flex-col gap-3 = 12px, NO absolute positioning, scrolls internally with hidden scrollbar if too short) */}
+        <div
+          className="flex-1 min-h-0 px-3.5 py-2.5 lg:px-5 lg:py-3 flex flex-col items-center gap-3 overflow-y-auto no-scrollbar"
+          style={{
+            backgroundImage:
+              'radial-gradient(circle at 50% 42%, rgba(124,92,255,0.14) 0%, rgba(34,211,238,0.07) 36%, transparent 70%), radial-gradient(rgba(255,255,255,0.07) 1px, transparent 1px)',
+            backgroundSize: '100% 100%, 20px 20px',
+            backgroundPosition: 'center center, center center',
+          }}
+        >
+          <div className="shrink-0 w-full my-auto flex justify-center">
             <VoiceOrb
               voiceState={voiceState}
-              micLevel={micLevel}
+              level={orbLevel}
               isSessionConnected={isSessionConnected}
+              compactMetaLine={compactMetaLine}
               onPressStart={handlePttStart}
               onPressEnd={handlePttEnd}
               buttonRef={orbButtonRef}
             />
           </div>
 
-          {/* 4. Session Context Card (inside stage bottom, glass inset, 2x2 grid, mono values) */}
-          <div className="relative z-10 hidden lg:grid grid-cols-2 w-full rounded-[14px] bg-[#07080C]/55 border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] overflow-hidden shrink-0">
+          {/* 4. Session Context Card (inside stage bottom >=760px, hidden <760px where compact mono line renders) */}
+          <div className="console-context-card hidden lg:grid grid-cols-2 w-full rounded-[14px] bg-[#07080C]/55 border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] overflow-hidden shrink-0">
             <div className="px-3 py-1.5 border-b border-r border-white/[0.06] flex flex-col gap-0.5 min-w-0">
               <span className="text-[10.5px] leading-tight text-slate-400">Hub</span>
               <span
@@ -1605,7 +1672,7 @@ export function TalkScreen({
         </div>
 
         {/* 5. Control Dock (Footer, left Type ghost button + right End session red ghost button, single-line Data Scope bottom-left) */}
-        <footer className="shrink-0 px-3.5 sm:px-5 py-2 lg:py-2.5 border-t border-white/[0.08] bg-white/[0.015] flex flex-col gap-1.5">
+        <footer className="console-dock shrink-0 px-3.5 sm:px-5 py-2 lg:py-3 border-t border-white/[0.08] bg-white/[0.015] flex flex-col justify-center gap-1.5">
           <div className="flex items-center justify-between gap-3">
             {/* Left: "Type" ghost button */}
             <button
@@ -1630,16 +1697,16 @@ export function TalkScreen({
           </div>
 
           {/* Bottom-left single-line muted Data Scope */}
-          <p className="hidden sm:block text-[10.5px] leading-tight text-slate-500 text-left tabular-nums whitespace-nowrap truncate">
+          <p className="console-data-scope hidden sm:block text-[10.5px] leading-tight text-slate-500 text-left tabular-nums whitespace-nowrap truncate">
             20 SKUs · 3 hubs · 8 SOPs · 15 tickets
           </p>
         </footer>
       </aside>
 
       {/* RIGHT PANEL (col 6-12): Conversation Glass Panel */}
-      <section className="lg:col-span-7 glass-card flex-1 min-h-[340px] lg:min-h-0 lg:h-full flex flex-col overflow-hidden shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.09)]">
-        {/* Chat Header matching left header exactly (56px desktop, same padding & divider) */}
-        <header className="shrink-0 h-11 lg:h-14 px-4 sm:px-5 border-b border-white/[0.08] flex items-center justify-between gap-3">
+      <section className="lg:col-span-7 glass-card flex-1 min-h-[340px] lg:h-[calc(100dvh-4rem-48px)] lg:min-h-[480px] flex flex-col overflow-hidden shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.09)]">
+        {/* Chat Header matching left header exactly (56px desktop, 48px <760px, same padding & divider) */}
+        <header className="console-header shrink-0 h-11 lg:h-14 px-4 sm:px-5 border-b border-white/[0.08] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <span
               aria-hidden="true"
@@ -1754,7 +1821,7 @@ export function TalkScreen({
                   </p>
                 </div>
 
-                {/* Left-Aligned Suggestion List (max-w 480px) with small arrow icon on hover */}
+                {/* Left-Aligned Suggestion List (max-w 480px); below 760px height shows 2 suggestions */}
                 <div className="w-full space-y-2 text-left">
                   {SAMPLE_PROMPTS.map((item, idx) => (
                     <button
@@ -1762,7 +1829,9 @@ export function TalkScreen({
                       type="button"
                       disabled={isSendingText}
                       onClick={() => sendTextCommand(item.text, true)}
-                      className="group w-full min-h-[48px] rounded-[12px] bg-white/[0.03] border border-white/[0.08] hover:-translate-y-0.5 hover:bg-white/[0.06] hover:border-white/[0.16] px-3.5 py-2.5 transition-all duration-150 ease-out disabled:opacity-50 cursor-pointer flex items-center justify-between gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE]"
+                      className={`group w-full min-h-[48px] rounded-[12px] bg-white/[0.03] border border-white/[0.08] hover:-translate-y-0.5 hover:bg-white/[0.06] hover:border-white/[0.16] px-3.5 py-2.5 transition-all duration-150 ease-out disabled:opacity-50 cursor-pointer flex items-center justify-between gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22D3EE] ${
+                        idx >= 2 ? 'console-suggestion-extra' : ''
+                      }`}
                     >
                       <div className="flex items-start gap-2.5 min-w-0">
                         <span className="mt-0.5 px-2 py-0.5 rounded-full bg-white/[0.06] text-[10px] font-medium text-[#22D3EE] shrink-0">

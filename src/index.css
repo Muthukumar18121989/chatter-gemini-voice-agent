@@ -178,3 +178,101 @@
   background: rgba(255, 255, 255, 0.36);
 }
 
+/* Voice Console responsive clamp sizing & height breakpoints */
+.console-orb-box {
+  width: clamp(120px, 24vh, 220px);
+  height: clamp(120px, 24vh, 220px);
+}
+
+.console-compact-meta {
+  display: none;
+}
+
+@media (min-width: 1024px) {
+  .console-waveform-bar {
+    height: clamp(14px, 2.2vh, 20px);
+  }
+
+  .console-state-title {
+    font-size: clamp(14px, 2vh, 18px);
+  }
+
+  .console-state-hint {
+    font-size: clamp(11px, 1.55vh, 13px);
+  }
+}
+
+@media (max-height: 759px) {
+  .console-header {
+    height: 48px;
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+
+  .console-hub-strip {
+    padding: 12px;
+  }
+
+  .console-hub-control {
+    min-height: 36px;
+  }
+
+  .console-hub-btn {
+    min-height: 28px;
+    padding-top: 2px;
+    padding-bottom: 2px;
+  }
+
+  .console-dock {
+    padding: 8px 12px;
+  }
+
+  .console-context-card {
+    display: none !important;
+  }
+
+  .console-compact-meta {
+    display: block;
+  }
+
+  .console-suggestion-extra {
+    display: none !important;
+  }
+}
+
+@media (max-height: 619px) {
+  .console-header {
+    height: 48px !important;
+    padding-left: 12px !important;
+    padding-right: 12px !important;
+  }
+
+  .console-hub-strip {
+    padding: 8px 12px !important;
+  }
+
+  .console-hub-control {
+    height: 36px !important;
+    min-height: 36px !important;
+    padding: 3px !important;
+  }
+
+  .console-hub-btn {
+    height: 28px !important;
+    min-height: 28px !important;
+  }
+
+  .console-dock {
+    height: 56px !important;
+    padding: 8px 12px !important;
+    justify-content: center;
+  }
+
+  .console-data-scope,
+  .console-waveform-wrap,
+  .console-state-hint {
+    display: none !important;
+  }
+}
+
+
