@@ -356,7 +356,7 @@ export function SettingsScreen({
             </div>
           ) : (
             <div className="overflow-x-auto max-h-80 overflow-y-auto rounded-2xl border border-white/[0.08] bg-black/25">
-              <table className="w-full text-left text-xs">
+              <table className="w-full min-w-[520px] text-left text-xs">
                 <thead className="bg-[#0B0D14] text-slate-400 sticky top-0 border-b border-white/[0.07]">
                   <tr>
                     <th className="p-3 font-medium">SKU</th>
@@ -436,7 +436,7 @@ export function SettingsScreen({
                       <span className="text-slate-400">· {t.warehouse || '—'}</span>
                       <span className="text-slate-400">· {t.priority || '—'}</span>
                     </div>
-                    <div className="text-slate-200">{t.summary || '—'}</div>
+                    <div className="text-slate-200 break-words">{t.summary || '—'}</div>
                   </div>
                   <span className="font-mono text-slate-300 shrink-0">{t.status || '—'}</span>
                 </div>

@@ -98,7 +98,7 @@ export default function App() {
     <MotionConfig reducedMotion="user">
       <div
         className={`chatter-canvas text-slate-100 flex flex-col overflow-x-hidden ${
-          activeTab === 'talk' ? 'h-dvh overflow-hidden' : 'min-h-screen'
+          activeTab === 'talk' ? 'min-h-dvh lg:h-dvh lg:overflow-hidden' : 'min-h-screen'
         }`}
       >
         {/* Ambient radial glows + faint noise layer */}

@@ -65,9 +65,9 @@ export function VoiceOrb({
         : 0.66;
 
   return (
-    <div className="flex flex-col items-center text-center select-none">
+    <div className="flex flex-row lg:flex-col items-center justify-center gap-3.5 lg:gap-0 text-left lg:text-center select-none w-full">
       {/* Interactive 3D Luminous Orb (168px on desktop) — sole push-to-talk control */}
-      <div className="relative flex items-center justify-center w-14 h-14 lg:w-[168px] lg:h-[168px]">
+      <div className="relative shrink-0 flex items-center justify-center w-14 h-14 lg:w-[168px] lg:h-[168px]">
         {/* Soft atmospheric halo */}
         <motion.div
           aria-hidden="true"
@@ -192,63 +192,66 @@ export function VoiceOrb({
         </motion.button>
       </div>
 
-      {/* 24-Bar Live Waveform (animates while listening/speaking, flat in standby) */}
-      <div
-        aria-label="Live audio waveform"
-        className="mt-1.5 lg:mt-4 h-4 lg:h-5 flex items-center justify-center gap-[2px] lg:gap-1"
-      >
-        {WAVEFORM_WEIGHTS.map((w, i) => {
-          const isSpeaking = voiceState === 'speaking';
-          const isListening = voiceState === 'listening';
-          const isThinking = voiceState === 'thinking' || voiceState === 'connecting';
+      {/* Waveform + State + Hint wrapper (side-by-side with orb on mobile, stacked below orb on desktop) */}
+      <div className="flex flex-col-reverse lg:flex-col items-start lg:items-center min-w-0">
+        {/* 24-Bar Live Waveform (animates while listening/speaking, flat in standby) */}
+        <div
+          aria-label="Live audio waveform"
+          className="mt-1.5 lg:mt-4 h-4 lg:h-5 flex items-center justify-start lg:justify-center gap-[2px] lg:gap-1"
+        >
+          {WAVEFORM_WEIGHTS.map((w, i) => {
+            const isSpeaking = voiceState === 'speaking';
+            const isListening = voiceState === 'listening';
+            const isThinking = voiceState === 'thinking' || voiceState === 'connecting';
 
-          const listenScale = Math.min(1, Math.max(0.18, 0.22 + clampedLevel * 0.78 * w));
-          const thinkScale = Math.min(1, 0.22 + 0.18 * w);
+            const listenScale = Math.min(1, Math.max(0.18, 0.22 + clampedLevel * 0.78 * w));
+            const thinkScale = Math.min(1, 0.22 + 0.18 * w);
 
-          return (
-            <span
-              key={i}
-              className={`w-[2px] lg:w-[3px] h-3.5 lg:h-5 rounded-full origin-center transition-transform duration-75 ${
-                isSpeaking
-                  ? 'accent-gradient-bg animate-waveform-speak'
-                  : isListening
-                    ? 'accent-gradient-bg'
-                    : isThinking
-                      ? 'bg-[#7C5CFF]/65 animate-pulse'
-                      : 'bg-white/20'
-              }`}
-              style={
-                isSpeaking
-                  ? {
-                      animationDelay: `${(i % 8) * 75}ms`,
-                      animationDuration: `${560 + (i % 4) * 90}ms`,
-                    }
-                  : {
-                      transform: isListening
-                        ? `scaleY(${listenScale})`
-                        : isThinking
-                          ? `scaleY(${thinkScale})`
-                          : 'scaleY(0.14)',
-                    }
-              }
-            />
-          );
-        })}
-      </div>
-
-      {/* State Title + "Hold Space or press the orb" Hint with Keycap */}
-      <div className="mt-1.5 lg:mt-4 flex flex-row lg:flex-col items-center justify-center gap-2 lg:gap-1">
-        <div className="text-xs lg:text-[18px] leading-tight font-semibold tracking-[-0.02em] text-slate-50">
-          {stateTitle}
+            return (
+              <span
+                key={i}
+                className={`w-[2px] lg:w-[3px] h-3.5 lg:h-5 rounded-full origin-center transition-transform duration-75 ${
+                  isSpeaking
+                    ? 'accent-gradient-bg animate-waveform-speak'
+                    : isListening
+                      ? 'accent-gradient-bg'
+                      : isThinking
+                        ? 'bg-[#7C5CFF]/65 animate-pulse'
+                        : 'bg-white/20'
+                }`}
+                style={
+                  isSpeaking
+                    ? {
+                        animationDelay: `${(i % 8) * 75}ms`,
+                        animationDuration: `${560 + (i % 4) * 90}ms`,
+                      }
+                    : {
+                        transform: isListening
+                          ? `scaleY(${listenScale})`
+                          : isThinking
+                            ? `scaleY(${thinkScale})`
+                            : 'scaleY(0.14)',
+                      }
+                }
+              />
+            );
+          })}
         </div>
-        <p className="text-[11px] lg:text-[13px] text-slate-400 flex items-center justify-center gap-1.5 flex-wrap">
-          <span className="hidden lg:inline">Hold</span>
-          <kbd className="hidden lg:inline-flex items-center px-1.5 py-0.5 rounded-[6px] bg-white/[0.06] border border-white/[0.14] font-mono text-[10px] text-slate-200 leading-none shadow-[inset_0_-1px_0_rgba(255,255,255,0.12)]">
-            Space
-          </kbd>
-          <span className="hidden lg:inline">or press the orb</span>
-          <span className="lg:hidden">· Hold orb</span>
-        </p>
+
+        {/* State Title + "Hold Space or press the orb" Hint with Keycap */}
+        <div className="lg:mt-4 flex flex-row lg:flex-col items-center justify-start lg:justify-center gap-1.5 lg:gap-1">
+          <div className="text-sm lg:text-[18px] leading-tight font-semibold tracking-[-0.02em] text-slate-50">
+            {stateTitle}
+          </div>
+          <p className="text-[11px] lg:text-[13px] text-slate-400 flex items-center justify-center gap-1.5 flex-wrap">
+            <span className="hidden lg:inline">Hold</span>
+            <kbd className="hidden lg:inline-flex items-center px-1.5 py-0.5 rounded-[6px] bg-white/[0.06] border border-white/[0.14] font-mono text-[10px] text-slate-200 leading-none shadow-[inset_0_-1px_0_rgba(255,255,255,0.12)]">
+              Space
+            </kbd>
+            <span className="hidden lg:inline">or press the orb</span>
+            <span className="lg:hidden">· Hold orb to speak</span>
+          </p>
+        </div>
       </div>
     </div>
   );

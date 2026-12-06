@@ -144,6 +144,15 @@ export function TalkScreen({
 
   useEffect(() => {
     replyLanguageRef.current = replyLanguage;
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      try {
+        wsRef.current.send(
+          JSON.stringify({ type: 'set_reply_language', replyLanguage })
+        );
+      } catch {
+        // Ignore socket write race
+      }
+    }
   }, [replyLanguage]);
 
   useEffect(() => {
@@ -1302,6 +1311,7 @@ export function TalkScreen({
   };
 
   const focusComposer = () => {
+    composerInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     composerInputRef.current?.focus();
   };
 
@@ -1311,6 +1321,7 @@ export function TalkScreen({
     isUserScrolledUpRef.current = false;
     setHasNewMessages(false);
     setTurns([]);
+    setPendingAction((prev) => (prev && prev.status === 'pending' ? prev : null));
   };
 
   const chatterLatencies = turns
@@ -1373,7 +1384,7 @@ export function TalkScreen({
   const avgLatencyLabel = avgLatencyMs !== null ? `${avgLatencyMs} ms` : '—';
 
   return (
-    <div className="w-full max-w-7xl mx-auto h-full lg:h-[calc(100vh-4rem)] min-h-0 p-4 lg:p-6 flex flex-col lg:grid lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)] gap-4 lg:gap-6 overflow-hidden">
+    <div className="w-full max-w-7xl mx-auto flex-1 lg:h-[calc(100vh-4rem)] min-h-0 p-3 sm:p-4 lg:p-6 flex flex-col lg:grid lg:grid-cols-12 lg:grid-rows-[minmax(0,1fr)] gap-3 sm:gap-4 lg:gap-6 lg:overflow-hidden">
       {/* LEFT PANEL (col 1-5): Enterprise Voice Console */}
       <aside className="lg:col-span-5 glass-card relative z-30 shrink-0 lg:shrink lg:h-full min-h-0 flex flex-col overflow-visible lg:overflow-hidden shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.09)]">
         {/* 1. Header Bar (56px desktop, exact match to chat header) */}
@@ -1464,12 +1475,14 @@ export function TalkScreen({
           </div>
         </header>
 
-        {/* 2. Context Strip (16px padding, "Active hub" + full-width segmented control) */}
-        <div className="shrink-0 px-3.5 py-2 lg:p-4 border-b border-white/[0.06] bg-white/[0.015]">
-          <div className="flex items-center justify-between mb-1 lg:mb-2">
+        {/* 2. Context Strip (16px horizontal padding, "Active hub" + full-width segmented control) */}
+        <div className="shrink-0 px-3.5 py-2 lg:px-4 lg:py-3 border-b border-white/[0.06] bg-white/[0.015]">
+          <div className="flex items-center justify-between mb-1 lg:mb-1.5">
             <span className="text-[11px] font-medium text-slate-400">Active hub</span>
             {!selectedHub && (
-              <span className="text-[11px] text-slate-500">Select or speak a hub</span>
+              <span className="hidden xl:inline text-[11px] text-slate-500">
+                Select or speak a hub
+              </span>
             )}
           </div>
           <div
@@ -1507,7 +1520,7 @@ export function TalkScreen({
         </div>
 
         {/* 3. Stage (flex-1, 16px gaps, subtle radial spotlight + faint dotted grid, 168px orb + waveform + 2x2 session context card) */}
-        <div className="relative flex-1 min-h-0 px-4 py-2 lg:px-5 lg:py-4 flex flex-col items-center justify-between gap-2 lg:gap-4 overflow-hidden">
+        <div className="relative flex-1 min-h-0 px-3.5 py-2 lg:px-5 lg:py-3 flex flex-col items-center justify-between gap-2 lg:gap-4 overflow-y-auto no-scrollbar">
           {/* Faint dotted grid background */}
           <div
             aria-hidden="true"
@@ -1542,40 +1555,40 @@ export function TalkScreen({
 
           {/* 4. Session Context Card (inside stage bottom, glass inset, 2x2 grid, mono values) */}
           <div className="relative z-10 hidden lg:grid grid-cols-2 w-full rounded-[14px] bg-[#07080C]/55 border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] overflow-hidden shrink-0">
-            <div className="px-3 py-2 border-b border-r border-white/[0.06] flex items-center justify-between gap-2 min-w-0">
-              <span className="text-[11px] text-slate-400 shrink-0">Hub</span>
+            <div className="px-3 py-1.5 border-b border-r border-white/[0.06] flex flex-col gap-0.5 min-w-0">
+              <span className="text-[10.5px] leading-tight text-slate-400">Hub</span>
               <span
-                className={`font-mono text-xs tabular-nums truncate ${
+                className={`font-mono text-xs leading-tight tabular-nums truncate ${
                   sessionHubLabel === '—' ? 'text-slate-500' : 'text-[#22D3EE]'
                 }`}
               >
                 {sessionHubLabel}
               </span>
             </div>
-            <div className="px-3 py-2 border-b border-white/[0.06] flex items-center justify-between gap-2 min-w-0">
-              <span className="text-[11px] text-slate-400 shrink-0">SKU in focus</span>
+            <div className="px-3 py-1.5 border-b border-white/[0.06] flex flex-col gap-0.5 min-w-0">
+              <span className="text-[10.5px] leading-tight text-slate-400">SKU in focus</span>
               <span
-                className={`font-mono text-xs tabular-nums truncate ${
+                className={`font-mono text-xs leading-tight tabular-nums truncate ${
                   skuInFocus === '—' ? 'text-slate-500' : 'text-slate-100'
                 }`}
               >
                 {skuInFocus}
               </span>
             </div>
-            <div className="px-3 py-2 border-r border-white/[0.06] flex items-center justify-between gap-2 min-w-0">
-              <span className="text-[11px] text-slate-400 shrink-0">Last action</span>
+            <div className="px-3 py-1.5 border-r border-white/[0.06] flex flex-col gap-0.5 min-w-0">
+              <span className="text-[10.5px] leading-tight text-slate-400">Last action</span>
               <span
-                className={`font-mono text-xs tabular-nums truncate ${
+                className={`font-mono text-xs leading-tight tabular-nums truncate ${
                   lastActionLabel === '—' ? 'text-slate-500' : 'text-slate-100'
                 }`}
               >
                 {lastActionLabel}
               </span>
             </div>
-            <div className="px-3 py-2 flex items-center justify-between gap-2 min-w-0">
-              <span className="text-[11px] text-slate-400 shrink-0">Avg latency</span>
+            <div className="px-3 py-1.5 flex flex-col gap-0.5 min-w-0">
+              <span className="text-[10.5px] leading-tight text-slate-400">Avg latency</span>
               <span
-                className={`font-mono text-xs tabular-nums truncate ${
+                className={`font-mono text-xs leading-tight tabular-nums truncate ${
                   avgLatencyMs === null
                     ? 'text-slate-500'
                     : avgLatencyMs > 5000
@@ -1592,7 +1605,7 @@ export function TalkScreen({
         </div>
 
         {/* 5. Control Dock (Footer, left Type ghost button + right End session red ghost button, single-line Data Scope bottom-left) */}
-        <footer className="shrink-0 px-4 sm:px-5 py-2 lg:py-3 border-t border-white/[0.08] bg-white/[0.015] flex flex-col gap-1.5">
+        <footer className="shrink-0 px-3.5 sm:px-5 py-2 lg:py-2.5 border-t border-white/[0.08] bg-white/[0.015] flex flex-col gap-1.5">
           <div className="flex items-center justify-between gap-3">
             {/* Left: "Type" ghost button */}
             <button
@@ -1624,7 +1637,7 @@ export function TalkScreen({
       </aside>
 
       {/* RIGHT PANEL (col 6-12): Conversation Glass Panel */}
-      <section className="lg:col-span-7 glass-card flex-1 min-h-0 lg:h-full flex flex-col overflow-hidden shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.09)]">
+      <section className="lg:col-span-7 glass-card flex-1 min-h-[340px] lg:min-h-0 lg:h-full flex flex-col overflow-hidden shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75),inset_0_1px_0_rgba(255,255,255,0.09)]">
         {/* Chat Header matching left header exactly (56px desktop, same padding & divider) */}
         <header className="shrink-0 h-11 lg:h-14 px-4 sm:px-5 border-b border-white/[0.08] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -1798,7 +1811,7 @@ export function TalkScreen({
                         ))}
 
                       <div
-                        className={`max-w-[75%] flex flex-col ${
+                        className={`max-w-[88%] sm:max-w-[75%] flex flex-col ${
                           isUser ? 'items-end' : 'items-start'
                         }`}
                       >
@@ -1813,7 +1826,7 @@ export function TalkScreen({
                                 }`
                           }`}
                         >
-                          <p className="text-[14px] leading-relaxed whitespace-pre-wrap">
+                          <p className="text-[14px] leading-relaxed whitespace-pre-wrap break-words">
                             {turn.text || (turn.isStreaming ? '...' : '')}
                           </p>
 

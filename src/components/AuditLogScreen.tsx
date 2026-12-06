@@ -195,7 +195,7 @@ export function AuditLogScreen({
                   </div>
 
                   <div className="rounded-2xl bg-black/30 border border-white/[0.07] p-3.5 space-y-2.5 text-xs">
-                    <div>
+                    <div className="break-words">
                       <span className="text-slate-400">Manager utterance: </span>
                       <span className="text-slate-200 italic">
                         "{entry.userUtterance || 'Voice request'}"
@@ -203,7 +203,7 @@ export function AuditLogScreen({
                     </div>
                     <div className="flex flex-wrap gap-x-5 gap-y-1.5 pt-2 border-t border-dashed border-white/[0.1]">
                       {Object.entries(entry.parameters || {}).map(([k, v]) => (
-                        <div key={k}>
+                        <div key={k} className="min-w-0 max-w-full break-words">
                           <span className="text-slate-400">{k}: </span>
                           <span className="font-mono text-slate-100 tabular-nums">
                             {v === undefined || v === null ? '—' : String(v)}

@@ -74,7 +74,7 @@ function Sparkline({
   return (
     <svg
       viewBox={`0 0 ${width} ${height}`}
-      className="w-28 h-8 shrink-0 overflow-visible"
+      className="w-20 lg:w-28 h-7 lg:h-8 shrink-0 overflow-visible"
       aria-hidden="true"
     >
       <defs>
@@ -352,11 +352,11 @@ export function BenchmarkScreen() {
 
       {/* 3 Primary Stat Tiles with Big Numbers + Sparklines */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="glass-card p-5 flex items-end justify-between gap-3 hover:border-white/[0.14] transition-colors">
+        <div className="glass-card p-4 lg:p-5 flex items-end justify-between gap-2 lg:gap-3 hover:border-white/[0.14] transition-colors">
           <div className="min-w-0">
             <div className="text-xs font-medium text-slate-400">Accuracy</div>
             <div
-              className={`mt-1.5 font-mono text-2xl sm:text-3xl font-bold tracking-tight tabular-nums ${
+              className={`mt-1.5 font-mono text-xl sm:text-2xl lg:text-3xl font-bold tracking-tight tabular-nums ${
                 metrics.totalRun > 0 ? 'text-[#34D399]' : 'accent-gradient-text'
               }`}
             >
@@ -369,11 +369,11 @@ export function BenchmarkScreen() {
           <Sparkline values={metrics.accuracySeries} color="#34D399" />
         </div>
 
-        <div className="glass-card p-5 flex items-end justify-between gap-3 hover:border-white/[0.14] transition-colors">
+        <div className="glass-card p-4 lg:p-5 flex items-end justify-between gap-2 lg:gap-3 hover:border-white/[0.14] transition-colors">
           <div className="min-w-0">
             <div className="text-xs font-medium text-slate-400">Avg Latency</div>
             <div
-              className={`mt-1.5 font-mono text-2xl sm:text-3xl font-bold tracking-tight tabular-nums ${
+              className={`mt-1.5 font-mono text-xl sm:text-2xl lg:text-3xl font-bold tracking-tight tabular-nums ${
                 metrics.avgLatencyMs > 5000
                   ? 'text-[#F87171]'
                   : metrics.avgLatencyMs > 2000
@@ -388,10 +388,10 @@ export function BenchmarkScreen() {
           <Sparkline values={metrics.latencySeries} color="#22D3EE" />
         </div>
 
-        <div className="glass-card p-5 flex items-end justify-between gap-3 hover:border-white/[0.14] transition-colors">
+        <div className="glass-card p-4 lg:p-5 flex items-end justify-between gap-2 lg:gap-3 hover:border-white/[0.14] transition-colors">
           <div className="min-w-0">
             <div className="text-xs font-medium text-slate-400">Est. Cost / Query</div>
-            <div className="mt-1.5 font-mono text-2xl sm:text-3xl font-bold tracking-tight accent-gradient-text tabular-nums truncate">
+            <div className="mt-1.5 font-mono text-xl sm:text-2xl lg:text-3xl font-bold tracking-tight accent-gradient-text tabular-nums truncate">
               {metrics.totalRun > 0 && Number.isFinite(metrics.avgCostUsd) ? `$${metrics.avgCostUsd.toFixed(6)}` : '—'}
             </div>
             <div className="mt-1.5 text-xs text-slate-400 font-mono tabular-nums truncate">
@@ -543,7 +543,7 @@ export function BenchmarkScreen() {
               </button>
 
               {isOpen && (
-                <div className="px-5 pb-5 pt-3 border-t border-white/[0.07] bg-black/25 space-y-3 text-xs">
+                <div className="px-4 sm:px-5 pb-5 pt-3 border-t border-white/[0.07] bg-black/25 space-y-3 text-xs break-words">
                   <div>
                     <div className="text-slate-400 mb-1">Expected Answer</div>
                     <div className="text-slate-200 leading-relaxed">{q.expectedAnswer}</div>
